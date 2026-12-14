@@ -37,6 +37,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __package__:
+    from .session_metadata import GO2_PLATFORM, load_session_metadata
+else:
+    from session_metadata import GO2_PLATFORM, load_session_metadata
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -217,16 +222,8 @@ def generate_manifest(output_dir: str, map_id: str, session_id: str) -> None:
             pass
 
     # 从元数据推断时段
-    time_of_day = ""
-    meta_yaml = os.path.join(output_dir, "meta.yaml")
-    if os.path.exists(meta_yaml):
-        try:
-            meta = _yaml.safe_load(open(meta_yaml))
-            lighting = (meta or {}).get("lighting_condition", "")
-            if lighting:
-                time_of_day = lighting  # daylight / artificial / night
-        except Exception:
-            pass
+    metadata = load_session_metadata(output_dir)
+    time_of_day = metadata.get("lighting_condition") or ""
 
     # 从里程计计算实际时长
     duration_sec = 0.0
@@ -248,7 +245,7 @@ def generate_manifest(output_dir: str, map_id: str, session_id: str) -> None:
         "session_id": session_id,
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "time_of_day": time_of_day,
-        "platform": "Deep Robotics Lite3 (quadruped robot dog)",
+        "platform": metadata.get("platform") or "Deep Robotics Lite3 (quadruped robot dog)",
         "duration_sec": duration_sec,
         "route_name": "",
         "num_images": num_images,
@@ -305,40 +302,14 @@ def main():
     # 收集要处理的 session
     sessions = []  # list of (label, bag_dir, output_dir, map_id)
     if args.bag_dir:
-        # 手动指定 bag_dir 时，需要从 meta.yaml 读取 map_id
-        map_id = args.map
-        if not map_id:
-            meta_path = os.path.join(args.bag_dir, "meta.yaml")
-            if os.path.exists(meta_path):
-                try:
-                    import yaml as _yaml
-                    with open(meta_path) as f:
-                        meta = _yaml.safe_load(f)
-                    map_id = meta.get("map_id", "unknown")
-                except Exception:
-                    map_id = "unknown"
-            else:
-                map_id = "unknown"
+        map_id = args.map or load_session_metadata(args.bag_dir).get("map_id") or "unknown"
         out = args.output or os.path.join(datasets_dir, map_id, os.path.basename(args.bag_dir))
         sessions.append((os.path.basename(args.bag_dir), args.bag_dir, out, map_id))
     elif args.session:
         sid = args.session.zfill(3) if args.session.isdigit() else args.session
         bag_dir = os.path.join(raw_dir, f"session_{sid}")
 
-        # 从 meta.yaml 读取 map_id
-        map_id = args.map
-        if not map_id:
-            meta_path = os.path.join(bag_dir, "meta.yaml")
-            if os.path.exists(meta_path):
-                try:
-                    import yaml as _yaml
-                    with open(meta_path) as f:
-                        meta = _yaml.safe_load(f)
-                    map_id = meta.get("map_id", "unknown")
-                except Exception:
-                    map_id = "unknown"
-            else:
-                map_id = "unknown"
+        map_id = args.map or load_session_metadata(bag_dir).get("map_id") or "unknown"
 
         sessions.append((f"session_{sid}", bag_dir, os.path.join(datasets_dir, map_id, f"session_{sid}"), map_id))
     else:
@@ -349,20 +320,7 @@ def main():
             if not os.path.isdir(sp):
                 continue
 
-            # 从 meta.yaml 读取 map_id
-            map_id = args.map
-            if not map_id:
-                meta_path = os.path.join(sp, "meta.yaml")
-                if os.path.exists(meta_path):
-                    try:
-                        import yaml as _yaml
-                        with open(meta_path) as f:
-                            meta = _yaml.safe_load(f)
-                        map_id = meta.get("map_id", "unknown")
-                    except Exception:
-                        map_id = "unknown"
-                else:
-                    map_id = "unknown"
+            map_id = args.map or load_session_metadata(sp).get("map_id") or "unknown"
 
             sessions.append((sid, sp, os.path.join(datasets_dir, map_id, sid), map_id))
 
@@ -503,7 +461,8 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
             print(f"\n{'='*60}")
             print(f"  Phase: 数据增强")
             print(f"{'='*60}")
-            enrich_images_csv(output_dir)
+            if load_session_metadata(bag_dir).get("platform") != GO2_PLATFORM:
+                enrich_images_csv(output_dir)
             enrich_depth_csv(output_dir)
 
             # ---- Phase 8: 视频编码 --------------------------------------------

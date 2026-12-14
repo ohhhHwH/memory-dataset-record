@@ -6,6 +6,7 @@
 #   ./bin/record_session.sh                    # 自动编号，使用默认话题
 #   ./bin/record_session.sh 003                # 指定 session 编号
 #   ./bin/record_session.sh 003 "夜间巡检"     # 指定编号 + 备注
+#   ./bin/record_session.sh --platform go2 003 "巡检" --map test2
 #
 # 输出:
 #   raw/session_XXX/                           # rosbag2 目录
@@ -15,6 +16,37 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+if [[ "${1:-}" == "--platform" ]]; then
+    case "${2:-}" in
+        go2)
+            shift 2
+            go2_deploy_dir="${GO2_DEPLOY_DIR:-$HOME/.local/share/robonix-console/deployments/default}"
+            set +u
+            if [[ -f /opt/ros/humble/setup.bash ]]; then
+                source /opt/ros/humble/setup.bash
+            fi
+            for go2_setup in "$go2_deploy_dir/.runtime/unitree_ros2/install/local_setup.bash" \
+                             "$go2_deploy_dir/packages/go2_sensors/.build/ros/install/local_setup.bash"; do
+                if [[ -f "$go2_setup" ]]; then
+                    source "$go2_setup"
+                fi
+            done
+            set -u
+            exec python3 -u "$PROJECT_DIR/scripts/record_go2.py" "$@"
+            ;;
+        lite3) shift 2 ;;
+        *) echo '错误: --platform 可选 go2 或 lite3' >&2; exit 2 ;;
+    esac
+fi
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    echo '用法: ./bin/record_session.sh [编号] [备注]'
+    echo '      ./bin/record_session.sh --platform go2 [编号] [备注] [选项]'
+    echo 'GO2 选项: ./bin/record_session.sh --platform go2 --help'
+    exit 0
+fi
+
 RAW_DIR="$PROJECT_DIR/raw"
 SESSION_NUM="${1:-}"
 NOTES="${2:-}"

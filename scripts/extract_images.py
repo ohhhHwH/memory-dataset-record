@@ -22,6 +22,11 @@ from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
 
+if __package__:
+    from .session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+else:
+    from session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+
 
 def image_to_ndarray(msg: Image) -> np.ndarray:
     """
@@ -61,6 +66,9 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
 
     reader = SequentialReader()
     reader.open(storage_opts, converter_opts)
+    metadata = load_session_metadata(bag_dir)
+    rgb_topic = session_topic(metadata, "rgb", "/camera/color/image_raw")
+    camera_pose = [""] * 7 if metadata.get("platform") == GO2_PLATFORM else [0.0] * 6 + [1.0]
 
     images_dir = os.path.join(output_dir, "images")
     os.makedirs(images_dir, exist_ok=True)
@@ -76,7 +84,7 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
 
         while reader.has_next():
             topic_name, msg_data, timestamp = reader.read_next()
-            if topic_name != "/camera/color/image_raw":
+            if topic_name != rgb_topic:
                 continue
 
             img_msg: Image = deserialize_message(msg_data, Image)
@@ -96,7 +104,7 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
 
             writer.writerow([
                 count, timestamp, f"images/{filename}",
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,  # camera pose: filled by assemble later
+                *camera_pose,
             ])
             count += 1
 

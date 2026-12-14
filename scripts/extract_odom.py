@@ -14,6 +14,11 @@ from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from rclpy.serialization import deserialize_message
 from nav_msgs.msg import Odometry
 
+if __package__:
+    from .session_metadata import load_session_metadata, session_topic
+else:
+    from session_metadata import load_session_metadata, session_topic
+
 
 def extract_odometry(bag_dir: str, output_csv: str) -> int:
     """提取里程计速度到 CSV。"""
@@ -26,9 +31,10 @@ def extract_odometry(bag_dir: str, output_csv: str) -> int:
     reader = SequentialReader()
     reader.open(storage_opts, converter_opts)
 
+    odom_topic = session_topic(load_session_metadata(bag_dir), "odom", "/odom")
     topic_names = {t.name for t in reader.get_all_topics_and_types()}
-    if "/odom" not in topic_names:
-        print("错误: 未找到 /odom 话题", file=sys.stderr)
+    if odom_topic not in topic_names:
+        print(f"未找到里程计话题 {odom_topic}，跳过", file=sys.stderr)
         return 0
 
     os.makedirs(os.path.dirname(output_csv) or ".", exist_ok=True)
@@ -40,7 +46,7 @@ def extract_odometry(bag_dir: str, output_csv: str) -> int:
 
         while reader.has_next():
             topic_name, msg_data, timestamp = reader.read_next()
-            if topic_name != "/odom":
+            if topic_name != odom_topic:
                 continue
 
             odom: Odometry = deserialize_message(msg_data, Odometry)

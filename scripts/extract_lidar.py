@@ -14,6 +14,13 @@ from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import PointCloud2
 
+if __package__:
+    from .session_metadata import load_session_metadata, session_topic
+else:
+    from session_metadata import load_session_metadata, session_topic
+
+FIELD_FORMATS = {1: "b", 2: "B", 3: "h", 4: "H", 5: "i", 6: "I", 7: "f", 8: "d"}
+
 
 def extract_lidar(bag_dir: str, output_dir: str, save_pcd: bool = True) -> int:
     """
@@ -37,9 +44,10 @@ def extract_lidar(bag_dir: str, output_dir: str, save_pcd: bool = True) -> int:
     reader.open(storage_opts, converter_opts)
 
     # 检查话题是否存在
+    lidar_topic = session_topic(load_session_metadata(bag_dir), "lidar", "/scanner/cloud")
     topic_names = {t.name for t in reader.get_all_topics_and_types()}
-    if "/scanner/cloud" not in topic_names:
-        print("  ⚠ 未找到 /scanner/cloud 话题，跳过")
+    if lidar_topic not in topic_names:
+        print(f"  ⚠ 未找到点云话题 {lidar_topic}，跳过")
         return 0
 
     lidar_dir = os.path.join(output_dir, "lidar")
@@ -50,39 +58,30 @@ def extract_lidar(bag_dir: str, output_dir: str, save_pcd: bool = True) -> int:
 
     while reader.has_next():
         topic_name, msg_data, timestamp = reader.read_next()
-        if topic_name != "/scanner/cloud":
+        if topic_name != lidar_topic:
             continue
 
         cloud: PointCloud2 = deserialize_message(msg_data, PointCloud2)
 
         # 查找各字段的偏移量和类型
         field_offsets = {f.name: (f.offset, f.datatype) for f in cloud.fields}
+        byte_order = ">" if cloud.is_bigendian else "<"
+        line_field = "line" if "line" in field_offsets else "ring"
+        time_field = "timestamp" if "timestamp" in field_offsets else "time"
 
-        def _read_field(row, name, default=0.0):
+        def _read_field(offset, name):
             if name not in field_offsets:
-                return default
+                return 0.0
             off, dtype = field_offsets[name]
-            if dtype == 7:    # FLOAT32
-                return struct.unpack_from("f", row, off)[0]
-            elif dtype == 8:  # FLOAT64
-                return struct.unpack_from("d", row, off)[0]
-            elif dtype == 2:  # UINT8
-                return struct.unpack_from("B", row, off)[0]
-            return struct.unpack_from("f", row, off)[0]
+            return struct.unpack_from(byte_order + FIELD_FORMATS[dtype], cloud.data, offset + off)[0]
 
         points = []
-        for i in range(cloud.height * cloud.width):
-            offset = i * cloud.point_step
-            row = cloud.data[offset : offset + cloud.point_step]
-
-            x = _read_field(row, "x")
-            y = _read_field(row, "y")
-            z = _read_field(row, "z")
-            intensity = _read_field(row, "intensity")
-            line = _read_field(row, "line")
-            pt_ts = _read_field(row, "timestamp")
-
-            points.append((x, y, z, intensity, line, pt_ts))
+        fields = ("x", "y", "z", "intensity", line_field, time_field)
+        row_step = cloud.row_step or cloud.width * cloud.point_step
+        for row in range(cloud.height):
+            for column in range(cloud.width):
+                offset = row * row_step + column * cloud.point_step
+                points.append(tuple(_read_field(offset, field) for field in fields))
 
         total_points += len(points)
 

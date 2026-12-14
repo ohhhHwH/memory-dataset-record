@@ -19,6 +19,11 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+if __package__:
+    from .session_metadata import GO2_PLATFORM
+else:
+    from session_metadata import GO2_PLATFORM
+
 
 # ── 节点类型映射 ──────────────────────────────────────────────────────────
 
@@ -138,7 +143,8 @@ def build_memory_nodes(
     depth_index = _read_csv_with_header(os.path.join(output_dir, "depth_index.csv"))
 
     has_depth = len(depth_index) > 0
-    has_odom = len(odometry) > 0
+    odom_pose_columns = {"timestamp_ns", "pos_x", "pos_y", "pos_z", "ori_x", "ori_y", "ori_z", "ori_w"}
+    has_odom_pose = bool(odometry) and odom_pose_columns <= odometry[0].keys()
 
     print(f"已加载: {len(trajectory)} 个轨迹点, {len(odometry)} 条里程计, "
           f"{len(image_index)} 帧RGB, {len(depth_index)} 帧深度")
@@ -152,7 +158,7 @@ def build_memory_nodes(
                 "tx": float(row["x"]), "ty": float(row["y"]), "tz": float(row["z"]),
                 "roll": float(row["roll"]), "pitch": float(row["pitch"]), "yaw": float(row["yaw"]),
             })
-    elif has_odom:
+    elif has_odom_pose:
         for row in odometry:
             rx = float(row["ori_x"]); ry = float(row["ori_y"])
             rz = float(row["ori_z"]); rw = float(row["ori_w"])
@@ -182,7 +188,7 @@ def build_memory_nodes(
 
     rgb_calib = calib.get("rgb", {})
     depth_calib = calib.get("depth", {})
-    extrinsics = calib.get("extrinsics", {})
+    go2 = calib.get("platform") == GO2_PLATFORM
 
     # 默认相机内参
     default_fx = float(rgb_calib.get("fx", 525.0))
@@ -221,7 +227,7 @@ def build_memory_nodes(
             "x": pose["tx"], "y": pose["ty"], "z": pose["tz"],
             "qx": 0.0, "qy": 0.0, "qz": 0.0, "qw": 1.0,
         }
-        if has_odom:
+        if has_odom_pose:
             odom_pose = _find_nearest_pose(pose["ts"], odometry)
             if odom_pose:
                 cam_pose = {
@@ -278,10 +284,12 @@ def build_memory_nodes(
             "width": default_width,
             "height": default_height,
             "distortion": default_distortion,
-            "camera_pose": cam_pose,
+            "camera_pose": None if go2 else cam_pose,
             "depth_scale": default_depth_scale,
             "camera_type": "rgb",
         }
+        if not rgb_calib.get("calibrated", True):
+            camera_params = None
 
         node = {
             "node_id": node_id,
@@ -312,6 +320,8 @@ def build_memory_nodes(
             "access_count": 1,
             "version": 1,
         }
+        if go2:
+            node["spatial_data"]["position"] = {"x": pose["tx"], "y": pose["ty"], "z": pose["tz"]}
 
         nodes.append(node)
         last_key_pos = curr_pos

@@ -29,6 +29,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+if __package__:
+    from .session_metadata import GO2_PLATFORM, load_session_metadata
+else:
+    from session_metadata import GO2_PLATFORM, load_session_metadata
+
 
 def _read_csv(path: str) -> list[dict]:
     if not os.path.exists(path):
@@ -56,7 +61,7 @@ def build_rgb_video(
     fps: float = 15.0,
 ) -> dict | None:
     """
-    将 RGB 帧序列编码为 H.264 MP4。
+    将 RGB 帧序列编码为 MP4，优先使用 H.264。
 
     Returns:
         videos_index 条目，失败返回 None
@@ -67,19 +72,14 @@ def build_rgb_video(
 
     width, height = _get_resolution(images_index, images_dir)
 
-    # OpenH264 编码器 (mp4v + avc1)
-    fourcc = cv2.VideoWriter_fourcc(*"avc1")
-    if fourcc == 0:
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-
     os.makedirs(os.path.dirname(output_video), exist_ok=True)
 
-    writer = cv2.VideoWriter(output_video, fourcc, fps, (width, height))
-    if not writer.isOpened():
-        # 回退到 mp4v
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(output_video, fourcc, fps, (width, height))
-    if not writer.isOpened():
+    for codec, fourcc_name in (("h264", "avc1"), ("mp4v", "mp4v")):
+        writer = cv2.VideoWriter(output_video, cv2.VideoWriter_fourcc(*fourcc_name), fps, (width, height))
+        if writer.isOpened():
+            break
+        writer.release()
+    else:
         print("  ✗ 无法创建视频编码器（缺少 codec）", file=sys.stderr)
         return None
 
@@ -129,7 +129,7 @@ def build_rgb_video(
         "video_id": "",
         "file_path": os.path.relpath(output_video, session_dir),
         "camera_type": "rgb",
-        "codec": "h264",
+        "codec": codec,
         "resolution": f"{width}×{height}",
         "fps": fps,
         "duration_sec": round(duration, 1),
@@ -440,7 +440,7 @@ def write_videos_index(output_dir: str, entries: list[dict], session_id: str) ->
     print(f"✓ 视频索引: {len([e for e in entries if e])} 条 → {index_path}")
 
 
-def update_meta_video_config(output_dir: str) -> None:
+def update_meta_video_config(output_dir: str, rgb_video: dict | None = None) -> None:
     """更新 meta.yaml 中的 video 配置为 enabled。"""
     try:
         import yaml
@@ -465,6 +465,9 @@ def update_meta_video_config(output_dir: str) -> None:
         video_cfg["fps"] = 15.0
     if "sample_fps" not in video_cfg:
         video_cfg["sample_fps"] = 1.0
+    if meta.get("platform") == GO2_PLATFORM and rgb_video:
+        for key in ("codec", "resolution", "fps"):
+            video_cfg[key] = rgb_video[key]
     sensors["video"] = video_cfg
     meta["sensor_configs"] = sensors
 
@@ -477,7 +480,7 @@ def update_meta_video_config(output_dir: str) -> None:
 def main():
     parser = argparse.ArgumentParser(description="从图像帧序列编码视频流")
     parser.add_argument("output_dir", help="session 输出目录")
-    parser.add_argument("--fps", type=float, default=15.0, help="视频帧率 (默认 15)")
+    parser.add_argument("--fps", type=float, help="视频帧率（GO2 默认按采集时间戳估算，其余默认 15）")
     parser.add_argument("--no-depth", action="store_true", help="跳过深度视频编码（含预览）")
     parser.add_argument("--no-rgb", action="store_true", help="跳过 RGB 视频编码")
     parser.add_argument("--no-preview", action="store_true", help="跳过深度热力图预览视频")
@@ -498,6 +501,13 @@ def main():
         _read_csv(depth_csv),
         key=lambda r: int(float(r["ts"])),
     )
+    fps = args.fps
+    if fps is None:
+        fps = 15.0
+        if load_session_metadata(output_dir).get("platform") == GO2_PLATFORM and len(images_index) > 1:
+            elapsed_ns = int(images_index[-1]["ts"]) - int(images_index[0]["ts"])
+            if elapsed_ns > 0:
+                fps = round((len(images_index) - 1) * 1e9 / elapsed_ns, 2)
 
     print(f"RGB 帧: {len(images_index)}, 深度帧: {len(depth_index)}")
 
@@ -510,7 +520,7 @@ def main():
             os.path.join(output_dir, "images"),
             images_index,
             rgb_video_path,
-            fps=args.fps,
+            fps=fps,
         )
         entries.append(entry)
 
@@ -521,7 +531,7 @@ def main():
             os.path.join(output_dir, "depth"),
             depth_index,
             depth_video_path,
-            fps=args.fps,
+            fps=fps,
         )
         entries.append(entry)
 
@@ -532,7 +542,7 @@ def main():
             os.path.join(output_dir, "depth"),
             depth_index,
             preview_video_path,
-            fps=args.fps,
+            fps=fps,
         )
         entries.append(preview_entry)
 
@@ -540,7 +550,8 @@ def main():
     valid = [e for e in entries if e]
     if valid:
         write_videos_index(output_dir, valid, session_id)
-        update_meta_video_config(output_dir)
+        rgb_video = next((entry for entry in valid if entry["camera_type"] == "rgb"), None)
+        update_meta_video_config(output_dir, rgb_video)
     else:
         print("  ⓘ 未生成任何视频")
 

@@ -23,6 +23,11 @@ from rclpy.serialization import deserialize_message
 from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from sensor_msgs.msg import CameraInfo
 
+if __package__:
+    from .session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+else:
+    from session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 
@@ -42,7 +47,7 @@ def _read_template() -> dict:
         return yaml.safe_load(f) or {}
 
 
-def _extract_from_bag(bag_dir: str):
+def _extract_from_bag(bag_dir: str, metadata: dict | None = None):
     """
     从 bag 读取首个 color/depth camera_info 及真实帧率。
 
@@ -60,8 +65,13 @@ def _extract_from_bag(bag_dir: str):
     reader.open(storage_opts, converter_opts)
 
     # 老 bag 未录 camera_info 时直接回退模板，避免全量扫描
+    if metadata is None:
+        metadata = load_session_metadata(bag_dir)
     topics = {t.name for t in reader.get_all_topics_and_types()}
-    if "/camera/color/camera_info" not in topics and "/camera/depth/camera_info" not in topics:
+    rgb_info_topic = session_topic(metadata, "rgb_info", "/camera/color/camera_info")
+    depth_info_topic = session_topic(metadata, "depth_info", "/camera/depth/camera_info")
+    is_go2 = metadata.get("platform") == GO2_PLATFORM
+    if rgb_info_topic not in topics and depth_info_topic not in topics:
         return None, None, "", 15.0
 
     color_info: CameraInfo | None = None
@@ -70,15 +80,15 @@ def _extract_from_bag(bag_dir: str):
 
     while reader.has_next():
         topic_name, msg_data, timestamp = reader.read_next()
-        if topic_name == "/camera/color/camera_info":
+        if topic_name == rgb_info_topic:
             if color_info is None:
                 color_info = deserialize_message(msg_data, CameraInfo)
             bag_ts.append(timestamp)
-        elif topic_name == "/camera/depth/camera_info" and depth_info is None:
+        elif topic_name == depth_info_topic and depth_info is None:
             depth_info = deserialize_message(msg_data, CameraInfo)
 
         # 拿到彩色内参 + 足够的时间戳即可收工（深度内参缺失时由彩色镜像补齐）
-        if color_info is not None and len(bag_ts) >= 20 and depth_info is not None:
+        if len(bag_ts) >= 20 and (depth_info is not None or depth_info_topic not in topics):
             break
 
     if color_info is None:
@@ -111,19 +121,30 @@ def _extract_from_bag(bag_dir: str):
     color_calib = _from_cam_info(color_info)
     if depth_info is not None:
         depth_calib = _from_cam_info(depth_info)
-    else:
+    elif not is_go2 or session_topic(metadata, "depth"):
         # 深度已注册到彩色，镜像彩色内参
         depth_calib = dict(color_calib)
+    else:
+        depth_calib = None
 
     return color_calib, depth_calib, calib_date, frame_rate
 
 
 def extract_calib(bag_dir: str, output_dir: str) -> int:
     """提取/生成 camera_calib.yaml。返回 0 成功。"""
-    calib = _read_template()
+    metadata = load_session_metadata(bag_dir)
+    is_go2 = metadata.get("platform") == GO2_PLATFORM
+    if is_go2:
+        camera = metadata.get("sensor_configs", {}).get("camera", {})
+        calib = {"platform": GO2_PLATFORM, "rgb": {
+            "fx": 0.0, "fy": 0.0, "cx": 0.0, "cy": 0.0, "distortion": ZERO5,
+            "width": camera.get("width", 0), "height": camera.get("height", 0),
+        }, "depth": {}, "extrinsics": {}}
+    else:
+        calib = _read_template()
     session_id = os.path.basename(output_dir.rstrip("/"))
 
-    color_calib, depth_calib, calib_date, frame_rate = _extract_from_bag(bag_dir)
+    color_calib, depth_calib, calib_date, frame_rate = _extract_from_bag(bag_dir, metadata)
     source = "bag camera_info"
     if color_calib is None:
         source = "templates (bag 无 camera_info)"
@@ -134,10 +155,17 @@ def extract_calib(bag_dir: str, output_dir: str) -> int:
     calib["calib_date"] = calib_date
     calib["rgb"].update(color_calib or {})
     calib["rgb"]["frame_rate"] = frame_rate
+    if is_go2:
+        rgb = calib["rgb"]
+        rgb["calibrated"] = rgb["fx"] > 0 and rgb["fy"] > 0
+        if not rgb["calibrated"]:
+            source = "GO2 RGB 未标定"
+            calib_date = calib["calib_date"] = ""
     if depth_calib is not None:
         calib["depth"].update(depth_calib)
-    calib["depth"].setdefault("depth_scale", 0.001)
-    calib["depth"]["aligned_to"] = "rgb"
+    if not is_go2 or session_topic(metadata, "depth"):
+        calib["depth"].setdefault("depth_scale", 0.001)
+        calib["depth"]["aligned_to"] = "rgb"
 
     os.makedirs(output_dir, exist_ok=True)
     out_path = os.path.join(output_dir, "camera_calib.yaml")

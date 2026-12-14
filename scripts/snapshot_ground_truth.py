@@ -314,6 +314,7 @@ def main() -> int:
     ap.add_argument("--maps-dir", default=str(DEFAULT_MAPS_DIR))
     ap.add_argument("--min-conf", type=float, default=0.0, help="物体置信度下限，默认 0")
     ap.add_argument("--project-dir", default=str(PROJECT_DIR))
+    ap.add_argument("--expected-map", help="现场地图 ID 一致时才保存快照")
     args = ap.parse_args()
 
     session_id = args.session.zfill(3) if args.session.isdigit() else args.session
@@ -329,6 +330,9 @@ def main() -> int:
     # 先获取 map_id
     scene_def = build_scene_def(state, maps_dir)
     map_id = scene_def["map_id"] or "unknown_map"
+    if args.expected_map and map_id != args.expected_map:
+        print(f"现场地图 {map_id} 与会话地图 {args.expected_map} 不一致，跳过快照", file=sys.stderr)
+        return 1
 
     # 输出到新结构：datasets/map_xxx/session_yyy/
     session_dir = project / "datasets" / map_id / f"session_{session_id}"

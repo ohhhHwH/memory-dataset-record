@@ -22,6 +22,11 @@ from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
 
+if __package__:
+    from .session_metadata import load_session_metadata, session_topic
+else:
+    from session_metadata import load_session_metadata, session_topic
+
 
 # 候选深度话题名（按优先级排序）
 _DEPTH_TOPIC_CANDIDATES = [
@@ -82,7 +87,7 @@ def extract_depth(bag_dir: str, output_dir: str) -> int:
     reader = SequentialReader()
     reader.open(storage_opts, converter_opts)
 
-    depth_topic = _find_depth_topic(reader)
+    depth_topic = session_topic(load_session_metadata(bag_dir), "depth", _find_depth_topic(reader))
     if depth_topic is None:
         print("  ⚠ 未找到深度话题，跳过 (bag中无depth话题)")
         return 0

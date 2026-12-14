@@ -47,6 +47,11 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+if __package__:
+    from .session_metadata import GO2_PLATFORM
+else:
+    from session_metadata import GO2_PLATFORM
+
 try:
     import yaml
 except ImportError:
@@ -290,7 +295,7 @@ def convert(
 
         # ── Camera params from calib + odom pose ────────────────────
         camera_params = None
-        if calib:
+        if calib and rgb_calib.get("calibrated", True):
             # Default camera pose from extrinsics
             cp = {
                 "x": extrinsics.get("rgb_to_base", {}).get("x", 0.15),
@@ -326,7 +331,7 @@ def convert(
                 "width": int(rgb_calib.get("width", 640)),
                 "height": int(rgb_calib.get("height", 480)),
                 "distortion": [float(x) for x in rgb_calib.get("distortion", [0.0] * 5)],
-                "camera_pose": cp,
+                "camera_pose": None if calib.get("platform") == GO2_PLATFORM else cp,
                 "depth_scale": float(depth_calib.get("depth_scale", 0.001)),
                 "camera_type": "rgb",
             }

@@ -12,9 +12,15 @@ import math
 import os
 import sys
 
-from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
+from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions, StorageFilter
 from rclpy.serialization import deserialize_message
+from nav_msgs.msg import Odometry
 from tf2_msgs.msg import TFMessage
+
+if __package__:
+    from .session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+else:
+    from session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
 
 
 def _quat_to_euler(rx: float, ry: float, rz: float, rw: float) -> tuple[float, float, float]:
@@ -60,7 +66,10 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
     tf_csv = os.path.join(output_dir, "tf_trajectory.csv")
     trajectory_csv = os.path.join(output_dir, "base_link_pose.csv")
 
+    metadata = load_session_metadata(bag_dir)
+    is_go2 = metadata.get("platform") == GO2_PLATFORM
     counts = {"/tf": 0, "/tf_static": 0}
+    pose_count = 0
 
     with open(tf_csv, "w", newline="") as f_all, \
          open(trajectory_csv, "w", newline="") as f_traj:
@@ -96,7 +105,7 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
                 ])
 
                 # 提取 base_link 轨迹（欧拉角格式）
-                if transform.child_frame_id == "base_link":
+                if transform.child_frame_id == "base_link" and (not is_go2 or topic_name == "/tf"):
                     roll, pitch, yaw = _quat_to_euler(
                         transform.transform.rotation.x,
                         transform.transform.rotation.y,
@@ -110,12 +119,28 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
                         transform.transform.translation.z,
                         roll, pitch, yaw,
                     ])
+                    pose_count += 1
 
             counts[topic_name] += 1
 
             total = sum(counts.values())
             if total % 5000 == 0:
                 print(f"  已处理 {total} 条 TF 消息...")
+
+        # GO2 原生 DDS 有 Odometry，但未必发布 ROS TF。
+        odom_topic = session_topic(metadata, "odom")
+        if is_go2 and pose_count == 0 and odom_topic:
+            odom_reader = SequentialReader()
+            odom_reader.open(storage_opts, converter_opts)
+            odom_reader.set_filter(StorageFilter(topics=[odom_topic]))
+            while odom_reader.has_next():
+                _, data, timestamp = odom_reader.read_next()
+                pose = deserialize_message(data, Odometry).pose.pose
+                q = pose.orientation
+                p = pose.position
+                writer_traj.writerow([timestamp, p.x, p.y, p.z, *_quat_to_euler(q.x, q.y, q.z, q.w)])
+                pose_count += 1
+            print(f"位姿来源: {odom_topic} ({pose_count} 条)")
 
     print(f"✓ TF 全部变换: {counts['/tf'] + counts['/tf_static']} 条 → {tf_csv}")
     print(f"  base_link 轨迹: → {trajectory_csv}")
