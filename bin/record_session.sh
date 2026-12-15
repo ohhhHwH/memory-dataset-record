@@ -27,6 +27,7 @@ if [[ "${1:-}" == "--platform" ]]; then
                 source /opt/ros/humble/setup.bash
             fi
             for go2_setup in "$go2_deploy_dir/.runtime/unitree_ros2/install/local_setup.bash" \
+                             "$go2_deploy_dir/packages/semantic_navigation/rbnx-build/codegen/ros2_idl/install/local_setup.bash" \
                              "$go2_deploy_dir/packages/go2_sensors/.build/ros/install/local_setup.bash"; do
                 if [[ -f "$go2_setup" ]]; then
                     source "$go2_setup"

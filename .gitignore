@@ -24,3 +24,6 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+
+# Jetson SDK2 build
+/build/go2/

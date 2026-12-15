@@ -1,0 +1,141 @@
+"""Body-frame measurements for brief, supervised Unitree SportClient commands."""
+from dataclasses import dataclass
+import math
+import struct
+
+
+AXES = {
+    "forward": (1, 0, 0), "backward": (-1, 0, 0),
+    "left": (0, 1, 0), "right": (0, -1, 0),
+    "turn-left": (0, 0, 1), "turn-right": (0, 0, -1),
+}
+PAIRS = {"round-trip": ("forward", "backward"), "turn-pair": ("turn-left", "turn-right")}
+# Board soma.yaml footprint ±0.40 by ±0.25 m. Include Nav2's 0.05 m axis
+# padding, then the permitted center drift. Round outwards to a centimeter.
+TURN_DRIFT_M = .035
+TURN_RADIUS_M = math.ceil((math.hypot(.40 + .05, .25 + .05) + TURN_DRIFT_M) * 100) / 100
+
+
+def plan(action, speed, duration):
+    parts = PAIRS.get(action, (action,))
+    if parts[0] not in AXES:
+        raise ValueError("unknown motion")
+    turn = parts[0].startswith("turn-")
+    if speed is None:
+        speed = 0.25 if turn else 0.10
+    if not 0.2 <= duration <= 1.5 or not 0 < speed <= (0.25 if turn else 0.12):
+        raise ValueError("速度或时长超限，平移 ≤0.12 m/s，转向 ≤0.25 rad/s，单段 0.2–1.5 s")
+    if speed * duration > (0.25 if turn else 0.10) + 1e-9:
+        raise ValueError("短动作单段名义上限 0.10 m 或 0.25 rad，请减小速度或时长")
+    return [dict(action=p, speed=speed, seconds=duration,
+                 move=[v * speed for v in AXES[p]]) for p in parts]
+
+
+@dataclass(frozen=True)
+class Pose:
+    x: float
+    y: float
+    yaw: float
+    speed: float
+    omega: float
+
+    @classmethod
+    def from_odom(cls, msg):
+        p, q, t = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist
+        if msg.header.frame_id != "odom" or msg.child_frame_id != "base_link":
+            raise RuntimeError("里程计坐标系异常")
+        if not .98 < q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w < 1.02:
+            raise RuntimeError("里程计四元数异常")
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        data = (p.x, p.y, yaw, math.hypot(t.linear.x, t.linear.y), t.angular.z)
+        if not all(map(math.isfinite, data)):
+            raise RuntimeError("里程计存在非有限值")
+        return cls(*data)
+
+    def delta(self, other):
+        dx, dy = other.x - self.x, other.y - self.y
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        return c*dx + s*dy, -s*dx + c*dy, math.remainder(other.yaw-self.yaw, 2*math.pi)
+
+    @property
+    def idle(self):
+        return self.speed < .025 and abs(self.omega) < .08
+
+
+def progress(origin, pose, action):
+    dx, dy, yaw = origin.delta(pose)
+    a, b, w = AXES[action]
+    along = a*dx + b*dy + w*yaw
+    if w:
+        unsafe = math.hypot(dx, dy) > TURN_DRIFT_M or abs(yaw) > .35 or along < -.045
+    else:
+        unsafe = abs(a*dy - b*dx) > .055 or abs(yaw) > .18 or along < -.025 or along > .16
+    if unsafe:
+        raise RuntimeError("位移方向或幅度异常")
+    return along
+
+
+def cloud_ranges(msg):
+    """Nearest non-floor returns in each short swept corridor, in base_link."""
+    if (msg.header.frame_id != "base_link" or msg.height != 1 or msg.is_bigendian
+            or msg.point_step < 12 or len(msg.data) < msg.width*msg.point_step
+            or [(f.name, f.offset, f.datatype) for f in msg.fields[:3]]
+            != [("x", 0, 7), ("y", 4, 7), ("z", 8, 7)]):
+        raise RuntimeError("cloud_base 格式或坐标系异常")
+    front = back = left = right = radius = math.inf
+    valid = 0
+    for i in range(0, msg.width*msg.point_step, msg.point_step):
+        x, y, z = struct.unpack_from("<fff", msg.data, i)
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            continue
+        if abs(x) <= .35 and abs(y) <= .22:
+            continue
+        valid += 1
+        if not -.21 < z < .45:
+            continue
+        radius = min(radius, math.hypot(x, y))
+        if abs(y) < .36:
+            if x > 0:
+                front = min(front, x)
+            else:
+                back = min(back, -x)
+        if abs(x) < .51:
+            if y > 0:
+                left = min(left, y)
+            else:
+                right = min(right, -y)
+    if valid < 30:
+        raise RuntimeError("有效机身点云不足")
+    return dict(zip(AXES, (front, back, left, right, radius, radius)))
+
+
+def check_range(ranges, action, *, operator_clear=False):
+    # Never infer that the rear blind spot is free from an absent return.
+    if not math.isfinite(ranges[action]) and not operator_clear:
+        raise RuntimeError("该方向无有效回波，需要现场检查盲区")
+    limit = (.72 if action in ("forward", "backward") else
+             TURN_RADIUS_M if action.startswith("turn-") else .56)
+    if ranges[action] < limit:
+        raise RuntimeError(f"{action} 近场回波 {ranges[action]:.3f} m，停止")
+
+
+def check_health(sport, low, allowed_modes, allowed_markers):
+    if sport.mode not in allowed_modes or sport.error_code not in allowed_markers:
+        raise RuntimeError(f"未审核的运动状态 mode={sport.mode} marker={sport.error_code}")
+    roll, pitch, _ = sport.imu_state.rpy
+    if not (.24 <= sport.body_height <= .40 and abs(roll) < .24 and abs(pitch) < .24):
+        raise RuntimeError("机身高度或倾角异常")
+    if not 20 <= low.bms_state.soc <= 100 or len(low.motor_state) < 12:
+        raise RuntimeError("电量或关节反馈异常")
+    if any(not 0 <= m.temperature < 65 or m.mode != 1
+           or not all(map(math.isfinite, (m.q, m.dq, m.tau_est))) for m in low.motor_state[:12]):
+        raise RuntimeError("关节温度或通信异常")
+    if remote_active(low.wireless_remote):
+        raise RuntimeError("检测到手柄接管")
+
+
+def remote_active(raw):
+    # Unitree SDK2 unitree_joystick.hpp, BtnDataStruct
+    if len(raw) < 24 or any(raw[2:4]):
+        return True
+    return any(not abs(x) <= .08 for x in struct.unpack_from("<5f", bytes(raw), 4))

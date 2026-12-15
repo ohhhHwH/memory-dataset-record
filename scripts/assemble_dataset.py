@@ -284,7 +284,9 @@ def generate_manifest(output_dir: str, map_id: str, session_id: str, processing_
             manifest["num_lidar"] = sensor_counts["go2"]
             manifest["num_lidar_mid360"] = sensor_counts["mid360"]
         for key in ("schema_version", "scene_id", "session_type", "map_ref", "route_id", "calib_id",
-                    "recording_status", "recording_issues", "capture_start_ns", "capture_end_ns", "streams"):
+                    "recording_status", "recording_issues", "capture_start_ns", "capture_end_ns", "streams",
+                    "motion_source", "motion_required", "motion_result", "motion_trigger_ns", "motion_preroll_ns",
+                    "sdk_action", "control_status", "control_exit_code", "control_event_count"):
             if key in metadata:
                 manifest[key] = metadata[key]
         if "capture_duration_s" in metadata:
@@ -384,7 +386,6 @@ def main():
 
 def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -> int:
     """处理单个 session 的提取。"""
-    os.makedirs(output_dir, exist_ok=True)
     session_id = label  # e.g. "session_001"
 
     print(f"\n{'='*60}")
@@ -398,8 +399,12 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
 
     metadata = load_session_metadata(bag_dir)
     is_go2 = metadata.get("platform") == GO2_PLATFORM
+    if is_go2 and metadata.get("recording_status") == "incomplete":
+        print("  ✗ GO2 会话未完成，保留原包供排查，跳过数据集组装", file=sys.stderr)
+        return 1
+    os.makedirs(output_dir, exist_ok=True)
     if is_go2:
-        for name in ("meta.yaml", "route.yaml", "recording_events.jsonl"):
+        for name in ("meta.yaml", "route.yaml", "recording_events.jsonl", "control_events.jsonl"):
             source, destination = Path(bag_dir) / name, Path(output_dir) / name
             if source.is_file() and source.resolve() != destination.resolve():
                 shutil.copy2(source, destination)
@@ -506,7 +511,7 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
             print(f"  ⚠ 无法组装巡检访问索引: {exc}", file=sys.stderr)
             exit_code = 1
 
-    if metadata.get("recording_status") == "incomplete":
+    if not is_go2 and metadata.get("recording_status") == "incomplete":
         print("  ⚠ 原始会话标记为 incomplete", file=sys.stderr)
         exit_code = 1
 
