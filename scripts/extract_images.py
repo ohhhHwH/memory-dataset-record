@@ -23,9 +23,9 @@ from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
 
 if __package__:
-    from .session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+    from .session_metadata import GO2_PLATFORM, capture_contains, load_session_metadata, session_topic, stamp_ns
 else:
-    from session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+    from session_metadata import GO2_PLATFORM, capture_contains, load_session_metadata, session_topic, stamp_ns
 
 
 def image_to_ndarray(msg: Image) -> np.ndarray:
@@ -47,7 +47,10 @@ def image_to_ndarray(msg: Image) -> np.ndarray:
         "rgba8": (np.uint8, 4),
     }
     dtype, channels = dtype_map.get(msg.encoding, (np.uint8, 3))
-    arr = np.frombuffer(msg.data, dtype=dtype).reshape(msg.height, msg.width, channels)
+    pixel_bytes = np.dtype(dtype).itemsize * channels
+    row_step = msg.step or msg.width * pixel_bytes
+    arr = np.ndarray((msg.height, msg.width, channels), dtype=dtype, buffer=msg.data,
+                     strides=(row_step, pixel_bytes, np.dtype(dtype).itemsize))
     return arr
 
 
@@ -68,7 +71,11 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
     reader.open(storage_opts, converter_opts)
     metadata = load_session_metadata(bag_dir)
     rgb_topic = session_topic(metadata, "rgb", "/camera/color/image_raw")
-    camera_pose = [""] * 7 if metadata.get("platform") == GO2_PLATFORM else [0.0] * 6 + [1.0]
+    is_go2 = metadata.get("platform") == GO2_PLATFORM
+    camera_pose = [""] * 7 if is_go2 else [0.0] * 6 + [1.0]
+    fields = ["frame_id", "ts", "file_path", "cam_x", "cam_y", "cam_z", "cam_qx", "cam_qy", "cam_qz", "cam_qw"]
+    if is_go2:
+        fields.extend(("session_id", "stream_id", "ros_frame_id", "source_time_ns", "source_clock"))
 
     images_dir = os.path.join(output_dir, "images")
     os.makedirs(images_dir, exist_ok=True)
@@ -78,16 +85,16 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
 
     with open(index_path, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["frame_id", "ts", "file_path",
-                         "cam_x", "cam_y", "cam_z",
-                         "cam_qx", "cam_qy", "cam_qz", "cam_qw"])
+        writer.writerow(fields)
 
         while reader.has_next():
             topic_name, msg_data, timestamp = reader.read_next()
-            if topic_name != rgb_topic:
+            if topic_name != rgb_topic or not capture_contains(metadata, timestamp):
                 continue
 
             img_msg: Image = deserialize_message(msg_data, Image)
+            if not img_msg.width or not img_msg.height or not img_msg.data:
+                continue
 
             filename = f"frame_{count:06d}.png"
             filepath = os.path.join(images_dir, filename)
@@ -100,12 +107,15 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
             elif img_msg.encoding in ("bgra8", "8UC4"):
                 arr = cv2.cvtColor(arr, cv2.COLOR_BGRA2RGBA)
 
-            cv2.imwrite(filepath, cv2.cvtColor(arr, cv2.COLOR_RGB2BGR) if arr.ndim == 3 and arr.shape[2] == 3 else arr)
+            png = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR) if arr.ndim == 3 and arr.shape[2] == 3 else arr
+            if not cv2.imwrite(filepath, png):
+                raise OSError(f"图像保存失败: {filepath}")
 
-            writer.writerow([
-                count, timestamp, f"images/{filename}",
-                *camera_pose,
-            ])
+            row = [count, timestamp, f"images/{filename}", *camera_pose]
+            if is_go2:
+                session_id = metadata.get("session_id") if metadata.get("schema_version") else Path(bag_dir).name
+                row.extend((session_id, "rgb", img_msg.header.frame_id, stamp_ns(img_msg.header.stamp), "ros_header"))
+            writer.writerow(row)
             count += 1
 
             if count % 200 == 0:
@@ -119,4 +129,7 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
 if __name__ == "__main__":
     bag_dir = sys.argv[1] if len(sys.argv) > 1 else "raw/session_001"
     output = sys.argv[2] if len(sys.argv) > 2 else "datasets/session_001"
-    extract_images(bag_dir, output)
+    count = extract_images(bag_dir, output)
+    if not count and load_session_metadata(bag_dir).get("platform") == GO2_PLATFORM:
+        print("GO2 录制时间窗内没有有效 RGB 帧", file=sys.stderr)
+        sys.exit(1)

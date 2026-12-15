@@ -29,6 +29,7 @@ import argparse
 import csv
 import glob
 import json as _json
+import math
 import os
 import shutil
 import subprocess
@@ -38,9 +39,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .session_metadata import GO2_PLATFORM, load_session_metadata
+    from .extract_visits import extract_visits
+    from .session_metadata import GO2_PLATFORM, MOTION_MIN_DISTANCE_M, load_session_metadata
 else:
-    from session_metadata import GO2_PLATFORM, load_session_metadata
+    from extract_visits import extract_visits
+    from session_metadata import GO2_PLATFORM, MOTION_MIN_DISTANCE_M, load_session_metadata
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -176,7 +179,22 @@ def enrich_depth_csv(output_dir: str) -> None:
 
 # ── Manifest 生成 ─────────────────────────────────────────────────────────
 
-def generate_manifest(output_dir: str, map_id: str, session_id: str) -> None:
+def _odom_displacement(path: Path) -> float:
+    origin = None
+    displacement = 0.0
+    with path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            x, y = float(row["x"]), float(row["y"])
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            if origin is None:
+                origin = (x, y)
+            displacement = max(displacement, math.hypot(x - origin[0], y - origin[1]))
+    return displacement
+
+
+def generate_manifest(output_dir: str, map_id: str, session_id: str, processing_exit: int = 0,
+                      motion_displacement: float | None = None) -> None:
     """生成 dataset_manifest.yaml（附录 G 格式）。"""
     try:
         import yaml as _yaml
@@ -256,6 +274,27 @@ def generate_manifest(output_dir: str, map_id: str, session_id: str) -> None:
         "num_objects": num_objects,
         "num_events": num_events,
     }
+    if metadata.get("platform") == GO2_PLATFORM:
+        lidar_index = Path(output_dir) / "lidar_index.csv"
+        if lidar_index.is_file():
+            with lidar_index.open(newline="", encoding="utf-8") as stream:
+                sensor_counts = {"go2": 0, "mid360": 0}
+                for row in csv.DictReader(stream):
+                    sensor_counts[row["sensor_id"]] += 1
+            manifest["num_lidar"] = sensor_counts["go2"]
+            manifest["num_lidar_mid360"] = sensor_counts["mid360"]
+        for key in ("schema_version", "scene_id", "session_type", "map_ref", "route_id", "calib_id",
+                    "recording_status", "recording_issues", "capture_start_ns", "capture_end_ns", "streams"):
+            if key in metadata:
+                manifest[key] = metadata[key]
+        if "capture_duration_s" in metadata:
+            manifest["duration_sec"] = metadata["capture_duration_s"]
+        if metadata.get("schema_version"):
+            manifest["session_id"] = metadata["session_id"]
+            manifest["session_dir"] = session_id
+        manifest["processing_status"] = "incomplete" if processing_exit else "complete"
+        if motion_displacement is not None:
+            manifest["max_planar_displacement_m"] = motion_displacement
 
     manifest_path = os.path.join(output_dir, "dataset_manifest.yaml")
     with open(manifest_path, "w", encoding="utf-8") as f:
@@ -289,11 +328,14 @@ def main():
     parser.add_argument("--bag-dir", default="", help="手动指定 rosbag2 目录（覆盖自动发现）")
     parser.add_argument("--output", default="", help="手动指定输出目录（覆盖自动发现）")
     parser.add_argument("--skip-existing", action="store_true", help="跳过已存在的输出文件")
-    parser.add_argument("--only", help="仅运行指定模块 (逗号分隔: odom,tf,images,depth,lidar,nodes)")
+    parser.add_argument("--only", help="仅运行指定模块 (逗号分隔: odom,tf,images,depth,lidar,imu,visits,nodes)")
+    parser.add_argument("--mid360-window-ms", type=int, default=100, help="MID-360 UDP 点云的收包分帧窗口，毫秒")
     parser.add_argument("--sample-interval", type=float, default=2.0, help="记忆节点时间采样间隔(秒)")
     parser.add_argument("--sample-distance", type=float, default=0.5, help="记忆节点空间采样间隔(米)")
     parser.add_argument("--map", default="", help="手动指定地图目录名（如 map_f1），留空则从 raw/session_xxx/meta.yaml 读取")
     args = parser.parse_args()
+    if args.mid360_window_ms <= 0:
+        parser.error("--mid360-window-ms 必须是正整数")
 
     project_dir = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
     raw_dir = os.path.join(project_dir, "raw")
@@ -354,8 +396,20 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
         print(f"  ✗ rosbag2 目录不存在: {bag_dir}", file=sys.stderr)
         return 1
 
+    metadata = load_session_metadata(bag_dir)
+    is_go2 = metadata.get("platform") == GO2_PLATFORM
+    if is_go2:
+        for name in ("meta.yaml", "route.yaml", "recording_events.jsonl"):
+            source, destination = Path(bag_dir) / name, Path(output_dir) / name
+            if source.is_file() and source.resolve() != destination.resolve():
+                shutil.copy2(source, destination)
+
     # 确定要运行哪些模块
     all_modules = ["odom", "tf", "images", "depth", "lidar", "nodes"]
+    if is_go2:
+        all_modules.append("imu")
+        if metadata.get("session_type") == "patrol":
+            all_modules.append("visits")
     if args.only:
         modules = [m.strip() for m in args.only.split(",")]
         for m in modules:
@@ -372,11 +426,20 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
         "images": ["images_index.csv", "images"],
         "depth": ["depth_index.csv", "depth"],
         "lidar": ["lidar"],
+        "imu": ["imu.csv"],
         "nodes": ["memory_nodes.json", "dataset_manifest.yaml"],
         "videos": ["videos", "videos_index.csv"],
     }
+    if is_go2:
+        skip_checks["lidar"].append("lidar_index.csv")
+        if (metadata.get("mid360_required") or (metadata.get("topics") or {}).get("mid360_lidar")
+                or (Path(bag_dir) / "mid360_udp/points.bin").is_file()):
+            skip_checks["lidar"].append("lidar_mid360")
+        if (metadata.get("topics") or {}).get("map_pose"):
+            skip_checks["tf"].append("map_pose.csv")
 
     exit_code = 0
+    motion_displacement = None
 
     # ---- Phase 1: 里程计 -------------------------------------------------
     if "odom" in modules:
@@ -386,6 +449,12 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
             rc = run_script("extract_odom.py", [bag_dir, os.path.join(output_dir, "odometry.csv")], "里程计提取")
             if rc != 0:
                 exit_code = rc
+        odom_path = Path(output_dir) / "odometry.csv"
+        if metadata.get("motion_required") and odom_path.is_file():
+            motion_displacement = _odom_displacement(odom_path)
+            if motion_displacement < MOTION_MIN_DISTANCE_M:
+                print("  ⚠ 导出时间窗内的里程计位移不足 4 cm", file=sys.stderr)
+                exit_code = 1
 
     # ---- Phase 2: TF 轨迹 -------------------------------------------------
     if "tf" in modules:
@@ -419,9 +488,27 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
         if args.skip_existing and check_exists(output_dir, skip_checks["lidar"]):
             print("\n  ⏭ 跳过点云 (已存在)")
         else:
-            rc = run_script("extract_lidar.py", [bag_dir, output_dir], "点云提取")
+            rc = run_script("extract_lidar.py", [bag_dir, output_dir, "--mid360-window-ms", str(args.mid360_window_ms)],
+                            "双雷达点云提取" if is_go2 else "点云提取")
             if rc != 0:
                 exit_code = rc
+
+    if "imu" in modules and not (args.skip_existing and check_exists(output_dir, skip_checks["imu"])):
+        rc = run_script("extract_imu.py", [bag_dir, output_dir], "IMU 提取")
+        if rc != 0:
+            exit_code = rc
+
+    if "visits" in modules:
+        try:
+            count = extract_visits(Path(output_dir), metadata["session_id"])
+            print(f"  巡检访问索引: {count} 条")
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"  ⚠ 无法组装巡检访问索引: {exc}", file=sys.stderr)
+            exit_code = 1
+
+    if metadata.get("recording_status") == "incomplete":
+        print("  ⚠ 原始会话标记为 incomplete", file=sys.stderr)
+        exit_code = 1
 
     # ---- Phase 6-10: nodes 模块（含相机标定、视频编码、记忆节点等）--------
     if "nodes" in modules:
@@ -461,7 +548,7 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
             print(f"\n{'='*60}")
             print(f"  Phase: 数据增强")
             print(f"{'='*60}")
-            if load_session_metadata(bag_dir).get("platform") != GO2_PLATFORM:
+            if not is_go2:
                 enrich_images_csv(output_dir)
             enrich_depth_csv(output_dir)
 
@@ -472,6 +559,8 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
             rc = run_script("build_videos.py", [output_dir], "图像序列 → 视频流")
             if rc != 0:
                 print(f"  ⚠ 视频编码失败，继续...")
+                if is_go2:
+                    exit_code = rc
 
             # ---- Phase 9: 记忆节点 --------------------------------------------
             graph_src = os.path.join(bag_dir, "memory", "graph_store.json")
@@ -509,7 +598,7 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
                     exit_code = rc
 
             # ---- Phase 10: 生成 dataset_manifest.yaml -------------------------
-            generate_manifest(output_dir, map_id, session_id)
+            generate_manifest(output_dir, map_id, session_id, exit_code, motion_displacement)
 
     # ---- 汇总 ---------------------------------------------------------
     print(f"\n{'='*60}")

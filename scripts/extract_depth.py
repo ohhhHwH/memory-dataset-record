@@ -23,9 +23,9 @@ from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
 
 if __package__:
-    from .session_metadata import load_session_metadata, session_topic
+    from .session_metadata import capture_contains, load_session_metadata, session_topic
 else:
-    from session_metadata import load_session_metadata, session_topic
+    from session_metadata import capture_contains, load_session_metadata, session_topic
 
 
 # 候选深度话题名（按优先级排序）
@@ -87,7 +87,8 @@ def extract_depth(bag_dir: str, output_dir: str) -> int:
     reader = SequentialReader()
     reader.open(storage_opts, converter_opts)
 
-    depth_topic = session_topic(load_session_metadata(bag_dir), "depth", _find_depth_topic(reader))
+    metadata = load_session_metadata(bag_dir)
+    depth_topic = session_topic(metadata, "depth", _find_depth_topic(reader))
     if depth_topic is None:
         print("  ⚠ 未找到深度话题，跳过 (bag中无depth话题)")
         return 0
@@ -106,7 +107,7 @@ def extract_depth(bag_dir: str, output_dir: str) -> int:
 
         while reader.has_next():
             topic_name, msg_data, timestamp = reader.read_next()
-            if topic_name != depth_topic:
+            if topic_name != depth_topic or not capture_contains(metadata, timestamp):
                 continue
 
             depth_msg: Image = deserialize_message(msg_data, Image)

@@ -8,6 +8,7 @@
 """
 
 import csv
+from contextlib import ExitStack
 import math
 import os
 import sys
@@ -18,9 +19,9 @@ from nav_msgs.msg import Odometry
 from tf2_msgs.msg import TFMessage
 
 if __package__:
-    from .session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+    from .session_metadata import GO2_PLATFORM, capture_contains, load_session_metadata, session_topic, stamp_ns
 else:
-    from session_metadata import GO2_PLATFORM, load_session_metadata, session_topic
+    from session_metadata import GO2_PLATFORM, capture_contains, load_session_metadata, session_topic, stamp_ns
 
 
 def _quat_to_euler(rx: float, ry: float, rz: float, rw: float) -> tuple[float, float, float]:
@@ -68,11 +69,26 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
 
     metadata = load_session_metadata(bag_dir)
     is_go2 = metadata.get("platform") == GO2_PLATFORM
+    map_topic = session_topic(metadata, "map_pose")
+    map_count = 0
     counts = {"/tf": 0, "/tf_static": 0}
     pose_count = 0
 
-    with open(tf_csv, "w", newline="") as f_all, \
-         open(trajectory_csv, "w", newline="") as f_traj:
+    with ExitStack() as stack:
+        f_all = stack.enter_context(open(tf_csv, "w", newline=""))
+        f_traj = stack.enter_context(open(trajectory_csv, "w", newline=""))
+        map_writer = None
+        if map_topic:
+            from rosidl_runtime_py.utilities import get_message
+
+            source_type = next((topic.type for topic in reader.get_all_topics_and_types() if topic.name == map_topic), None)
+            if source_type is None:
+                raise ValueError(f"原包未收录地图位姿: {map_topic}")
+            map_class = get_message(source_type)
+            map_file = stack.enter_context(open(os.path.join(output_dir, "map_pose.csv"), "w", newline=""))
+            map_writer = csv.writer(map_file)
+            map_writer.writerow(["session_id", "pose_id", "t", "source_time_ns", "source_clock", "frame_id",
+                                 "source_topic", "x", "y", "z", "qx", "qy", "qz", "qw"])
 
         writer_all = csv.writer(f_all)
         writer_all.writerow([
@@ -86,6 +102,19 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
 
         while reader.has_next():
             topic_name, msg_data, timestamp = reader.read_next()
+            if topic_name != "/tf_static" and not capture_contains(metadata, timestamp):
+                continue
+            if map_writer and topic_name == map_topic:
+                message = deserialize_message(msg_data, map_class)
+                if message.header.frame_id.lstrip("/") != "map":
+                    continue
+                pose = getattr(message.pose, "pose", message.pose)
+                p, q = pose.position, pose.orientation
+                map_writer.writerow([metadata.get("session_id"), f"map:{map_count}", timestamp,
+                                     stamp_ns(message.header.stamp), "ros_header", message.header.frame_id,
+                                     map_topic, p.x, p.y, p.z, q.x, q.y, q.z, q.w])
+                map_count += 1
+                continue
             if topic_name not in ("/tf", "/tf_static"):
                 continue
 
@@ -105,7 +134,10 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
                 ])
 
                 # 提取 base_link 轨迹（欧拉角格式）
-                if transform.child_frame_id == "base_link" and (not is_go2 or topic_name == "/tf"):
+                odom_pose = topic_name == "/tf" and (
+                    not metadata.get("schema_version") or transform.header.frame_id.lstrip("/") == "odom"
+                )
+                if transform.child_frame_id == "base_link" and (not is_go2 or odom_pose):
                     roll, pitch, yaw = _quat_to_euler(
                         transform.transform.rotation.x,
                         transform.transform.rotation.y,
@@ -135,6 +167,8 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
             odom_reader.set_filter(StorageFilter(topics=[odom_topic]))
             while odom_reader.has_next():
                 _, data, timestamp = odom_reader.read_next()
+                if not capture_contains(metadata, timestamp):
+                    continue
                 pose = deserialize_message(data, Odometry).pose.pose
                 q = pose.orientation
                 p = pose.position
@@ -144,6 +178,8 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
 
     print(f"✓ TF 全部变换: {counts['/tf'] + counts['/tf_static']} 条 → {tf_csv}")
     print(f"  base_link 轨迹: → {trajectory_csv}")
+    if map_topic and not map_count:
+        raise ValueError("时间窗内没有坐标系为 map 的定位样本")
     return counts
 
 
