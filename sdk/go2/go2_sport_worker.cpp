@@ -106,7 +106,9 @@ Motion parse_motion(std::string_view action, const char* speed, const char* seco
   if (action == "stop") return {};
   const double v = number(speed), t = number(seconds);
   if (action == "track") {
-    if (v != 0 || t < 1 || t > 180) throw std::runtime_error("invalid tracking budget");
+    // A zero budget leaves the goal deadline to Nav2. Every command still
+    // has to renew the independent, monotonic 180 ms watchdog.
+    if (v != 0 || t < 0 || (t > 0 && t < 1) || t * 1e9 >= std::numeric_limits<Ns>::max()-now_ns()) throw std::runtime_error("invalid tracking budget");
     return {0, 0, 0, static_cast<Ns>(std::llround(t * 1e9)), true};
   }
   const bool turn = action == "turn-left" || action == "turn-right";
@@ -185,7 +187,10 @@ const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves) {
     if (stamp < ready || stamp <= last ||
         stamp > received || received - stamp > 100 * ms || stamp > watchdog)
       return "invalid or stale heartbeat";
-    if (!last) end = received + m.duration;
+    if (!last && m.duration) {
+      if (m.duration > std::numeric_limits<Ns>::max() - received) return "tracking duration overflow";
+      end = received + m.duration;
+    }
     last = stamp;
     watchdog = stamp + 180 * ms;
     if (interrupted) break;
@@ -212,7 +217,7 @@ int run(SportClient& client, Motion motion) {
   const Ns ready = now_ns();
   const char* problem = nullptr;
   if (interrupted || !status("READY")) problem = "startup interrupted";
-  else if (motion.duration) {
+  else if (motion.duration || motion.tracking) {
     try {
       problem = drive(client, motion, ready, moves);
     } catch (...) {
@@ -220,7 +225,7 @@ int run(SportClient& client, Motion motion) {
     }
   }
   // Stop before logging, regardless of how the control loop ended.
-  const bool stopped = !motion.duration || stop(client);
+  const bool stopped = (!motion.duration && !motion.tracking) || stop(client);
   const bool reported = stopped && status("STOPPED");
   std::fprintf(stderr, "moves=%u\n", moves);
   if (problem) std::fprintf(stderr, "%s\n", problem);

@@ -21,7 +21,7 @@ EVENTS = "exploration_events.jsonl"
 # Internal budget in the worker and ledger. Only --explore-all can select it.
 EXPLORE_ALL = -1
 PARTIAL_BLOCK_REASONS = {"unsafe_start", "unreachable", "blocked_step", "no_free_space",
-                         "small_frontiers", "scan_exhausted", "clearance_blocked", "battery_reserve"}
+                         "small_frontiers", "scan_exhausted", "no_progress", "clearance_blocked", "battery_reserve"}
 # Once a step is verified, no_frontiers is completion and confirmation was
 # necessarily already granted. Neither can describe a blocked partial run.
 BLOCK_REASONS = PARTIAL_BLOCK_REASONS | {"no_frontiers", "confirmation_required"}
@@ -74,18 +74,35 @@ def preflight():
 def add_options(parser):
     group = parser.add_argument_group("GO2 场景初始化")
     group.add_argument("--init-map", action="store_true", help="新建独立 SLAM 地图，默认只观察和规划")
+    group.add_argument("--resume-map", type=Path, help="从已有 GO2 会话目录的 SLAM 位姿图继续建图")
+    group.add_argument("--mid360-extrinsics", type=Path, help="使用标定好的 MID-360 到 base_link 外参 YAML 融合双雷达")
+    group.add_argument("--initial-pose", type=float, nargs=3, metavar=("X", "Y", "YAW"),
+                       help="续建时机器人在旧图内的位置和朝向，米和弧度，默认从旧图首节点开始")
     mode = group.add_mutually_exclusive_group()
     mode.add_argument("--explore-steps", type=int, help="最多执行几段短动作，默认 0，仅观察")
     mode.add_argument("--explore-all", action="store_true", help="用 Nav2 跟踪前沿目标并导出核验。未加 --confirm-clear 时只做起点规划")
-    group.add_argument("--explore-timeout", type=int, help="探索时间预算（5–900 秒，全程默认 900，短测默认 90）")
+    group.add_argument("--explore-strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy",
+                       help="全程选点策略，默认使用 Robonix 贪心前沿")
+    group.add_argument("--explore-timeout", type=int, help="探索总秒数，全程默认 0 表示不限时，短测默认 90")
     group.add_argument("--observe-seconds", type=float, default=3., help="只观察时的采样秒数，另含保存耗时")
 
 
 def check_options(args):
+    if getattr(args, "mid360_extrinsics", None):
+        if not args.init_map or args.no_mid360:
+            raise ValueError("融合 MID-360 需要 --init-map 并启用 MID-360")
+        from .fusion import calibration
+        args.mid360_transform = calibration(args.mid360_extrinsics)
+    if getattr(args, "resume_map", None) and not args.init_map:
+        raise ValueError("--resume-map 需要 --init-map")
+    if getattr(args, "initial_pose", None) and (not args.resume_map or not all(map(math.isfinite, args.initial_pose))):
+        raise ValueError("--initial-pose 需要 --resume-map 和有限坐标")
     if args.explore_timeout is None:
-        args.explore_timeout = 900 if args.explore_all else 90
+        args.explore_timeout = 0 if args.explore_all else 90
     if args.explore_steps is None:
         args.explore_steps = 0
+    if not args.explore_all and getattr(args, "explore_strategy", "frontier_greedy") != "frontier_greedy":
+        raise ValueError("--explore-strategy mrtsp 需要 --explore-all")
     if not args.init_map:
         if args.explore_all or args.explore_steps or args.explore_timeout != 90 or args.observe_seconds != 3:
             raise ValueError("探索参数需要 --init-map")
@@ -94,18 +111,18 @@ def check_options(args):
     if args.session_type != "exploration" or not args.map_id.strip():
         raise ValueError("初始化需要 --session-type exploration 和 --map 新地图名")
     if (args.sdk_action or args.robonix_first or args.wait_for_motion or args.duration is not None
-            or args.route_file or args.events_file or args.camera != "front" or args.no_mid360):
-        raise ValueError("初始化使用前摄与双雷达，不能混用外部控制、触发、路线或 --duration")
-    if not 0 <= args.explore_steps <= 50 or not 5 <= args.explore_timeout <= 900:
-        raise ValueError("--explore-steps 限 0–50 段，--explore-timeout 限 5–900 秒")
+            or args.route_file or args.events_file or args.camera != "front"):
+        raise ValueError("初始化使用前摄，不能混用外部控制、触发、路线或 --duration")
+    if not 0 <= args.explore_steps <= 50 or args.explore_timeout < (0 if args.explore_all else 1):
+        raise ValueError("--explore-steps 限 0–50 段，--explore-timeout 应为正整数，全程模式允许 0")
     if args.explore_all:
         args.explore_steps = EXPLORE_ALL
-    if not 1 <= args.observe_seconds <= 300:
-        raise ValueError("--observe-seconds 限 1–300 秒")
+    if not math.isfinite(args.observe_seconds) or args.observe_seconds <= 0:
+        raise ValueError("--observe-seconds 需要正数")
     if (not args.explore_all and bool(args.explore_steps) != args.confirm_clear) or (args.probe and args.explore_steps):
         raise ValueError("实际探索须指定 --explore-all 或正数 --explore-steps，并加 --confirm-clear，不能用于 --probe")
-    if args.explore_steps and (args.domain_id not in (None, 0) or args.observe_seconds != 3):
-        raise ValueError("实际探索只支持域 0，不接受 --observe-seconds")
+    if args.confirm_clear and args.domain_id not in (None, 0):
+        raise ValueError("板载实动使用 ROS 域 0")
     args.no_scene_snapshot = True
 
 
@@ -115,19 +132,41 @@ class Mapping:
         self.session_id = session_id
         self.generation = time.time_ns()
         self.ready = scratch / "ready"
-        self.timeout_ns = round(((args.explore_timeout if args.explore_steps else args.observe_seconds) + 25) * 1e9)
+        budget = args.explore_timeout if args.explore_steps else args.observe_seconds
+        self.timeout_ns = (budget+25)*10**9 if budget else math.inf
         self.command = [sys.executable, "-u", "-m", "scripts.go2.explore.worker",
                         "--parent", str(os.getpid()), "--ready", str(self.ready),
                         "--session", session_id, "--generation", str(self.generation),
                         "--map", args.map_id, "--steps", str(args.explore_steps),
+                        "--strategy", getattr(args, "explore_strategy", "frontier_greedy"),
                         "--timeout", str(args.explore_timeout), "--observe", str(args.observe_seconds)]
         if args.confirm_clear:
             self.command.append("--confirm-clear")
+        self.source = None
+        self.mid360 = getattr(args, "mid360_transform", None)
+        self.mid360_channel = self.mid360_topic = None
+        if getattr(args, "resume_map", None):
+            import yaml
+            from .archive import copy_to
+            session = args.resume_map.expanduser().resolve()
+            meta = yaml.safe_load((session / "meta.yaml").read_text(encoding="utf-8"))
+            snapshot = scratch / "source"
+            snapshot.mkdir()
+            try:
+                copy_to(session, snapshot, meta)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"无法验证续建会话 {session} 的地图存档，{exc}") from exc
+            self.source = dict(session_id=meta["session_id"], map_id=meta["map_id"],
+                               initial_pose=args.initial_pose, files=meta["map_snapshot"]["files"])
+            self.command.extend(["--resume-prefix", str((snapshot / "map/map").absolute())])
+            if args.initial_pose:
+                self.command.extend(["--initial-pose", *map(str, args.initial_pose)])
 
     def begin(self, session):
         if self.process.poll() is not None or not session.is_dir():
             raise RuntimeError("开窗前建图进程或 rosbag 已退出")
-        self.process.stdin.write(json.dumps({"start": self.session_id, "path": str(session)}) + "\n")
+        self.process.stdin.write(json.dumps(dict(start=self.session_id, path=str(session),
+                                                 mid360=self.mid360, topic=self.mid360_topic)) + "\n")
         self.process.stdin.flush()
         return self.process
 
@@ -178,6 +217,14 @@ def launch(args, session_id, scratch, interface, domain):
                     raise PreflightBlocked(str(exc)) from exc
             fds = (stop.fileno(),)
             mapping.command.extend(["--stop-fd", str(stop.fileno())])
+        if mapping.mid360:
+            parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            mapping.mid360_channel = stack.enter_context(parent)
+            stack.enter_context(child)
+            parent.setblocking(False)
+            child.setblocking(False)
+            fds += (child.fileno(),)
+            mapping.command.extend(["--mid360-fd", str(child.fileno())])
         mapping.process = subprocess.Popen(mapping.command, cwd=ROOT, text=True, stdin=subprocess.PIPE,
                                            start_new_session=True, pass_fds=fds)
         try:
@@ -220,7 +267,9 @@ def result(events, meta, steps):
     expected = ["exploration_started"] + ["frontier_plan", "exploration_step"]*n
     expected += ["frontier_plan", "map_saved", "exploration_finished"]
     if ([e["event"] for e in events] != expected or saved["generation"] != observed["generation"]
-            or first["step_limit"] != steps or first["strategy"] != "frontier_greedy"
+            or first["step_limit"] != steps
+            or not (first["strategy"] == "frontier_greedy" or (steps == EXPLORE_ALL and blocked
+                                                               and not n and first["strategy"] == "mrtsp"))
             or (not blocked and last["status"] != "PASS") or final_plan["step"] != n
             or any(final_plan[k] != last[k] for k in ("frontiers", "area_m2"))):
         raise ValueError("探索、存图或停止回执不完整")
@@ -250,8 +299,16 @@ def result(events, meta, steps):
                 or any(not choice["timestamp_ns"] <= e["timestamp_ns"] <= step["timestamp_ns"] for e in control)):
             raise ValueError("探索动作证据不在本步时间窗内或位移不符")
     return dict(session_id=session_id, map_id=map_id, status=last["status"], backend="slam_toolbox",
-                strategy="frontier_greedy", step_limit=steps, steps=n,
+                strategy=first["strategy"], step_limit=steps, steps=n,
                 reason=last["reason"], area_m2=last["area_m2"], frontiers=last["frontiers"])
+
+
+def verified_motion(reason, delta, pose, goal):
+    if reason == "sweep":
+        expected = math.remainder(goal[2]-pose[2], math.tau)
+        return (abs(abs(expected)-math.pi/2) <= .25 and math.dist(pose[:2], goal[:2]) <= .18
+                and abs(math.remainder(delta[2]-expected, math.tau)) <= .3)
+    return math.hypot(*delta[:2]) >= .02
 
 
 def _nav_result(events, meta, steps):
@@ -262,7 +319,7 @@ def _nav_result(events, meta, steps):
     attempts = (len(events)-4)//2
     expected = ["exploration_started"] + ["frontier_plan", "navigation_leg"]*attempts
     expected += ["frontier_plan", "map_saved", "exploration_finished"]
-    if (steps != EXPLORE_ALL or first["step_limit"] != steps or first["strategy"] != "frontier_greedy"
+    if (steps != EXPLORE_ALL or first["step_limit"] != steps or first["strategy"] not in ("frontier_greedy", "mrtsp")
             or any(type(last[k]) is not int for k in ("steps", "attempts", "goals_reached"))
             or [e["event"] for e in events] != expected
             or saved["generation"] != meta["map_ref"]["observed"]["generation"]):
@@ -273,7 +330,7 @@ def _nav_result(events, meta, steps):
         plan, leg = events[1+2*i:3+2*i]
         goal = [*plan["goal"], plan["goal_yaw"]]
         if (plan["step"] != moved or plan["attempt"] != i or plan["action"] != "navigate"
-                or plan["reason"] not in ("departure", "frontier") or leg["goal"] != goal
+                or plan["reason"] not in ("departure", "frontier", "sweep") or leg["goal"] != goal
                 or (plan["reason"] == "frontier") != (plan.get("frontier") is not None)
                 or any(len(v) != 3 or not all(map(math.isfinite, v))
                        for v in (plan["pose"], goal, leg["pose"], leg["delta_xy_m_yaw_rad"]))):
@@ -286,11 +343,11 @@ def _nav_result(events, meta, steps):
             raise ValueError("导航指令、停车回执或时间窗不符")
         moved += int(leg["move_seen"])
         if (leg["attempt"] != i+1 or leg["step"] != moved
-                or leg["outcome"] not in ("reached", "aborted", "blocked", "missed", "timeout")):
+                or leg["outcome"] not in ("reached", "aborted", "blocked", "missed", "timeout", "relocalized")):
             raise ValueError("导航段数或结果不符")
         if leg["outcome"] == "reached":
             if (not leg["move_seen"] or not arrived(leg["pose"], goal)
-                    or math.hypot(*leg["delta_xy_m_yaw_rad"][:2]) < .02):
+                    or not verified_motion(plan["reason"], leg["delta_xy_m_yaw_rad"], plan["pose"], goal)):
                 raise ValueError("导航缺少到达目标的证据")
             reached += int(plan["reason"] == "frontier")
 

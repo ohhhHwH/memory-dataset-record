@@ -77,7 +77,7 @@ def progress(origin, pose, action):
     return along
 
 
-def cloud_ranges(msg, floor=()):
+def cloud_ranges(msg, floor=(), *, nearby=None):
     """Nearest non-floor returns in each short swept corridor, in base_link."""
     if (msg.header.frame_id != "base_link" or msg.height != 1 or msg.is_bigendian
             or msg.point_step < 12 or len(msg.data) < msg.width*msg.point_step
@@ -97,6 +97,8 @@ def cloud_ranges(msg, floor=()):
             continue
         if floor and i // msg.point_step in floor:
             continue
+        if nearby is not None and abs(x) < .75 and abs(y) < .75:
+            nearby.append((x, y))
         radius = min(radius, math.hypot(x, y))
         if abs(y) < .36:
             if x > 0:
@@ -115,6 +117,28 @@ def cloud_ranges(msg, floor=()):
 
 class Obstructed(RuntimeError):
     """A live, valid measurement vetoed this direction."""
+
+
+def tracking_action(v, w):
+    # A translating command also checks the live curved envelope, below.
+    if v:
+        return "forward"
+    return "turn-left" if w > 0 else "turn-right"
+
+
+def check_arc(points, v, w):
+    """Bound all four corners during the next 0.6 s of a forward curve.
+
+    Include the padded footprint, centre drift and the lateral travel of
+    the centre. A small steering correction does not sweep a full disc.
+    """
+    if not (v and w):
+        return
+    angle = abs(w)*.6
+    extent = .45 + .30*math.sin(angle) + TURN_DRIFT_M
+    side = .30 + .45*math.sin(angle) + .6*v*math.sin(angle/2) + TURN_DRIFT_M
+    if any(-extent <= x <= extent+.6*v and abs(y) <= side for x, y in points):
+        raise Obstructed("曲线行进范围内有近场回波")
 
 
 def check_range(ranges, action, *, operator_clear=False):

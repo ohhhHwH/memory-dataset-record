@@ -2,6 +2,9 @@
 import math
 import time
 
+# Measured origin of this unit's UTLidar in cloud_base (see floor.py).
+LIDAR_X = .28216
+
 
 def body_mask(x, y, z):
     # Fixed returns including hip motors. Keep objects above/below the body.
@@ -45,6 +48,13 @@ class LegFilter:
                 != [("x", 0, 7), ("y", 4, 7), ("z", 8, 7)]):
             return set()
         xyz = np.ndarray((cloud.width, 3), "<f4", buffer=cloud.data, strides=(cloud.point_step, 4))
+        return self.classify_xyz(xyz)
+
+    def classify_xyz(self, xyz):
+        if not self.sample or time.monotonic() - self.sample[0] > .08:
+            return set()
+        import numpy as np
+
         x, y, z = xyz.T
         indices = np.flatnonzero(~body_mask(x, y, z) & (abs(x) < .66) & (abs(y) < .61)
                                  & (z > -.21) & (z < .05))

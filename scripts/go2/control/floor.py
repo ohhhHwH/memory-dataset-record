@@ -7,6 +7,8 @@ by the opposite sweep. No filled ranges or synthetic free-space returns.
 from collections import deque
 import os
 
+from .self_filter import LIDAR_X
+
 
 def floor_filter():
     return FloorPairs() if os.getenv("GO2_PAIRED_SWEEP_FLOOR") == "1" else None
@@ -35,7 +37,7 @@ class FloorPairs:
         xyz = data[:, :3]
         x, y, z = xyz.T
         # Measured rigid transform from paired raw/cloud_base points.
-        v = xyz - np.array([.28216, 0., 0.], np.float32)
+        v = xyz - np.array([LIDAR_X, 0., 0.], np.float32)
         d = np.linalg.norm(v, axis=1)
         az = (v[:, 0]*.25861965 - z*.965979) / np.maximum(d, 1e-6)
         t = data[:, 6]
@@ -55,7 +57,7 @@ class FloorPairs:
         reject = set()
         if len(suspects) and len(self.history) >= 3:
             floor = np.vstack([pts for _, pts in self.history])
-            ray = floor - np.array([.28216, 0., 0.], np.float32)
+            ray = floor - np.array([LIDAR_X, 0., 0.], np.float32)
             r = np.linalg.norm(ray, axis=1)
             unit = ray / r[:, None]
             for i in suspects:

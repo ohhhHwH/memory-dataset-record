@@ -1,7 +1,7 @@
 """Session-private, online 2D SLAM from the GO2 body cloud and odometry."""
 from collections import deque
 from contextlib import ExitStack
-from copy import copy
+from copy import copy, deepcopy
 import math
 from pathlib import Path
 import re
@@ -11,9 +11,9 @@ import sys
 import time
 
 from ..control.floor import floor_filter
-from ..control.guard import Obstructed, Pose, check_range, cloud_ranges
+from ..control.guard import Obstructed, Pose, check_arc, check_range, cloud_ranges
 from ..control.state import timestamp
-from ..control.self_filter import LegFilter, body_mask
+from ..control.self_filter import LIDAR_X, LegFilter, body_mask
 
 
 BEAMS = 720
@@ -23,7 +23,66 @@ MIN_RANGE, MAX_RANGE = .22, 12.
 LASER = "go2_init_laser"
 
 
-def _project(cloud, floor=()):
+def cover(grid, bounds):
+    """Extend a forward-looking SLAM grid to include the robot's path.
+
+    Like service-map-rbnx's map_cover_robot, use only unknown padding. Keep
+    every measured cell at its world coordinates, including occupied cells.
+    """
+    from array import array
+    import numpy as np
+
+    info = grid.info
+    p, res = info.origin.position, info.resolution
+    x0, y0, x1, y1 = bounds
+    left = max(0, math.ceil((p.x-x0)/res))
+    bottom = max(0, math.ceil((p.y-y0)/res))
+    right = max(0, math.ceil((x1-p.x)/res-info.width))
+    top = max(0, math.ceil((y1-p.y)/res-info.height))
+    if not (left or bottom or right or top):
+        return grid
+    data = np.frombuffer(grid.data, np.int8).reshape(info.height, info.width)
+    out = copy(grid)
+    out.info = deepcopy(info)
+    out.info.origin.position.x -= left*res
+    out.info.origin.position.y -= bottom*res
+    out.info.width += left+right
+    out.info.height += bottom+top
+    out.data = array("b", np.pad(data, ((bottom, top), (left, right)), constant_values=-1).tobytes())
+    return out
+
+
+def _deskew(cloud, xyz, twist, offset_s):
+    """Transform each return at cloud_stamp + time into the paired odometry frame."""
+    import numpy as np
+
+    field = next((f for f in cloud.fields if f.name == "time" and f.datatype == 7), None)
+    if twist is None or field is None or not 12 <= field.offset <= cloud.point_step-4 or not len(xyz):
+        return xyz
+    times = np.ndarray((cloud.width,), dtype=xyz.dtype, buffer=cloud.data, offset=field.offset,
+                       strides=(cloud.point_step,))
+    # Unitree sends increasing relative seconds. Do not guess units or an
+    # epoch for drivers that use absolute stamps or unsigned counters.
+    if not (0 <= times[0] < times[-1] < 1 and np.all(np.diff(times) >= 0)):
+        return xyz
+    vx, vy, wz = twist.linear.x, twist.linear.y, twist.angular.z
+    if not all(map(math.isfinite, (vx, vy, wz, offset_s))):
+        raise RuntimeError("去畸变里程计速度或时间无效")
+    dt = times.astype(float)+offset_s
+    angle = wz*dt
+    c, s = np.cos(angle), np.sin(angle)
+    # Constant body twist integrated over each point's time offset, including
+    # its straight-line limit. Do not mutate the cloud used by raw guards.
+    a = dt*np.sinc(angle/math.pi)
+    b = dt*np.sin(angle/2)*np.sinc(angle/math.tau)
+    out = xyz.copy()
+    x, y = xyz[:, 0], xyz[:, 1]
+    out[:, 0] = x*c-y*s+a*vx-b*vy
+    out[:, 1] = x*s+y*c+b*vx+a*vy
+    return out
+
+
+def _project(cloud, floor=(), *, twist=None, offset_s=0., rays=None):
     """Nearest return per half-degree beam. Leave unobserved sectors unknown."""
     import numpy as np
 
@@ -39,14 +98,28 @@ def _project(cloud, floor=()):
              & (z > -.21) & (z < .45))
     if floor:
         valid[list(floor)] = False
-    x, y = x[valid], y[valid]
+    x, y, _ = _deskew(cloud, xyz, twist, offset_s).T
+    if rays is not None:
+        _insert(rays, x[valid]-LIDAR_X, y[valid], 0.)
+    return _beams(x[valid], y[valid])
+
+
+def _insert(ranges, x, y, minimum):
+    import numpy as np
+
     distance = np.hypot(x, y)
     indices = np.rint((np.arctan2(y, x) + math.pi) * (BEAMS / math.tau)).astype(int) % BEAMS
-    valid = (distance > MIN_RANGE) & (distance < MAX_RANGE)
+    valid = (distance > minimum) & (distance < MAX_RANGE)
+    np.minimum.at(ranges, indices[valid], distance[valid])
+
+
+def _beams(x, y, minimum=20):
+    import numpy as np
+
     # Karto rejects infinity. A finite max-range placeholder can clear unseen cells.
     ranges = np.full(BEAMS, np.inf, dtype=np.float32)
-    np.minimum.at(ranges, indices[valid], distance[valid])
-    return ranges.tolist() if np.isfinite(ranges).sum() >= 20 else None
+    _insert(ranges, x, y, MIN_RANGE)
+    return ranges.tolist() if np.isfinite(ranges).sum() >= minimum else None
 
 
 def _command(namespace):
@@ -57,8 +130,7 @@ def _command(namespace):
     # These four Humble topics use absolute names even when __ns is set.
     for topic in ("/tf", "/tf_static", "/map", "/map_metadata"):
         args.extend(["-r", topic + ":=" + namespace + topic])
-    # Follow service-map-rbnx's online mapping profile. No map_file_name,
-    # deserialize call or localization mode. Accept short steps and turns.
+    # Stay in mapping mode when continuing a previously saved graph.
     params = {
         "mode": "mapping", "use_map_saver": "false", "enable_interactive_mode": "false",
         "scan_topic": namespace + "/slam_scan", "map_frame": "map", "odom_frame": "odom",
@@ -100,10 +172,16 @@ def _transform(stamp, parent, child, x=0., y=0., yaw=0.):
 class Slam:
     """Spin the supplied node while this context owns the private SLAM process."""
 
-    def __init__(self, node, namespace: str, *, tracking=False):
+    def __init__(self, node, namespace: str, *, tracking=False, resume=None, initial_pose=None):
         if not re.fullmatch(r"/go2_init_[A-Za-z0-9_]+", namespace):
             raise ValueError("需要独立的 /go2_init_<id> 命名空间")
         self.node, self.namespace = node, namespace
+        self.tracking = tracking
+        self.resume, self.initial_pose = resume, initial_pose
+        self._loading = resume is not None
+        self.confirmed_odom = None
+        self._bounds = None
+        self.mid360 = None
         # Humble stamps map->odom at the last input scan plus transform_timeout.
         # Maintain overlap with live odometry even while Nav2 slows or pivots.
         self._match_interval = .2 if tracking else 1.
@@ -111,7 +189,9 @@ class Slam:
         self.pose_stamp = None
         self._pending = deque(maxlen=32)
         self._still_scans = deque(maxlen=6)
+        self._moving_scans = deque(maxlen=4)
         self._near = deque(maxlen=10)
+        self._recent = deque(maxlen=10)
         self.floor = floor_filter()
         self.legs = LegFilter()
         self.leg_returns = 0
@@ -182,6 +262,32 @@ class Slam:
         # this process if the worker stops responding.
         self._process = subprocess.Popen(_command(ns), stdin=subprocess.DEVNULL, stdout=sys.stderr)
         self._cleanup.callback(self._stop)
+        if self._loading:
+            self._restore()
+
+    def _restore(self):
+        import rclpy
+        from slam_toolbox.srv import DeserializePoseGraph
+
+        service = self.namespace + "/slam_toolbox/deserialize_map"
+        client = self.node.create_client(DeserializePoseGraph, service)
+        try:
+            request = DeserializePoseGraph.Request()
+            request.filename = str(self.resume)
+            request.match_type = request.START_AT_FIRST_NODE
+            if self.initial_pose is not None:
+                request.match_type = request.START_AT_GIVEN_POSE
+                request.initial_pose.x, request.initial_pose.y, request.initial_pose.theta = self.initial_pose
+            if not client.wait_for_service(timeout_sec=8.):
+                raise RuntimeError("SLAM 续建服务未就绪")
+            pending = client.call_async(request)
+            rclpy.spin_until_future_complete(self.node, pending, timeout_sec=12.)
+            if not pending.done() or pending.result() is None:
+                raise RuntimeError("SLAM 位姿图恢复失败")
+            self._started = time.monotonic()
+            self._loading = False
+        finally:
+            self.node.destroy_client(client)
 
     def _stop(self):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
@@ -197,6 +303,9 @@ class Slam:
     def _on_pair(self, cloud, odom):
         from sensor_msgs.msg import LaserScan
 
+        if self._loading:
+            return
+
         # Compare uncorrected source stamps only to one another. Both outgoing
         # messages share a single stamp in the local clock used by slam_toolbox.
         stamps = timestamp(cloud.header.stamp), timestamp(odom.header.stamp)
@@ -209,10 +318,25 @@ class Slam:
             excluded.update(self.floor.classify(cloud))
         if self.floor and not self.floor.ready:
             return
-        ranges = _project(cloud, excluded)
+        import numpy as np
+        rays = np.full(BEAMS, np.inf) if self.tracking else None
+        ranges = _project(cloud, excluded, twist=odom.twist.twist, offset_s=(stamps[0]-stamps[1])*1e-9,
+                          rays=rays)
         if ranges is None:
             return
-        self._near.append((time.monotonic(), cloud_ranges(cloud, excluded)))
+        nearby = []
+        near = cloud_ranges(cloud, excluded, nearby=nearby)
+        if self.mid360 is not None:
+            from .fusion import merge_clearance
+            extra = self.mid360.observations(self.legs, time.time_ns())
+            if extra is not None:
+                merge_clearance(near, extra)
+                nearby.extend(extra[(abs(extra[:, 0]) < .75) & (abs(extra[:, 1]) < .75), :2].tolist())
+                other = _beams(extra[:, 0], extra[:, 1], minimum=0)
+                ranges = list(map(min, ranges, other))
+        self._near.append((time.monotonic(), near))
+        if rays is not None:
+            self._recent.append((time.monotonic(), pose, rays, nearby))
         scan = LaserScan()
         scan.header.frame_id, scan.header.stamp = LASER, self.node.get_clock().now().to_msg()
         scan.angle_min, scan.angle_increment = -math.pi, math.tau / BEAMS
@@ -238,10 +362,11 @@ class Slam:
             self._slam_scan.publish(scan)
 
     def _keyframe_ranges(self, stamp, pose, ranges):
-        """Fill sparse beams only at standstill. Keep the closest real return."""
+        """Fill holes in SLAM keyframes, leaving Nav2's live scan unmerged."""
         if not pose.idle:
             self._still_scans.clear()
-            return ranges
+            return self._merge_motion(stamp, pose, ranges)
+        self._moving_scans.clear()
         while self._still_scans:
             start, previous, _ = self._still_scans[0]
             dx, dy, angle = previous.delta(pose)
@@ -253,6 +378,32 @@ class Slam:
         if len(self._still_scans) == 1:
             return ranges
         return list(map(min, *(row for _, _, row in self._still_scans)))
+
+    def _merge_motion(self, stamp, pose, ranges):
+        if len(ranges) != BEAMS:
+            self._moving_scans.clear()
+            return ranges
+        import numpy as np
+
+        history = self._moving_scans
+        while history and not 0 < stamp-history[0][0] <= 350_000_000:
+            history.popleft()
+        current = np.asarray(ranges)
+        indices = np.flatnonzero(np.isfinite(current))
+        angles = indices*(math.tau/len(current))-math.pi
+        history.append((stamp, pose, current[indices]*np.cos(angles), current[indices]*np.sin(angles)))
+        if len(history) == 1:
+            return ranges
+        previous = np.full(BEAMS, np.inf)
+        for t, old, x, y in history:
+            if t == stamp:
+                continue
+            dx, dy, yaw = pose.delta(old)
+            c, s = math.cos(yaw), math.sin(yaw)
+            beams = _beams(dx+c*x-s*y, dy+s*x+c*y)
+            if beams is not None:
+                np.minimum(previous, beams, out=previous)
+        return np.where(np.isfinite(current), current, previous).tolist()
 
     def _moved(self):
         if self._matched is None:
@@ -299,22 +450,56 @@ class Slam:
         check_range({action: min(values)}, action)
 
     def check_motion_ready(self):
-        if self._correction_fault:
+        if self._correction_fault and not self.tracking:
             raise RuntimeError(self._correction_fault)
         if self.pose is None or self.grid is None or self._match_count < 2:
             raise RuntimeError("SLAM 尚无连续匹配，禁止移动")
 
     def check_sweep(self, v, w):
         from .planner import sweep_clear
-        if not sweep_clear(self.grid, self.pose, v, w):
+        if self._correction_fault:
+            raise Obstructed(self._correction_fault)
+        now = time.monotonic()
+        for stamp, _, _, nearby in self._recent:
+            if now-stamp <= .4:
+                check_arc(nearby, v, w)
+        origin = self.map_pose(self.confirmed_odom)
+        if not sweep_clear(self.grid, self.pose, v, w, confirmed_origin=origin, observed=self._observed):
             raise Obstructed("机身即将扫过占据格或未观测区域")
+
+    def _observed(self, x, y, resolution):
+        """Only real rays crossing each unknown cell can cover a lagging grid."""
+        import numpy as np
+
+        now = time.monotonic()
+        seen = np.zeros(len(x), dtype=bool)
+        for stamp, old, rays, _ in reversed(self._recent):
+            if now-stamp > .25:
+                break
+            dx, dy, yaw = old.delta(self._odom)
+            c, s = math.cos(yaw), math.sin(yaw)
+            a, b = dx+c*x-s*y-LIDAR_X, dy+s*x+c*y
+            distance = np.hypot(a, b)
+            beam = (np.arctan2(b, a)+math.pi)*(BEAMS/math.tau)
+            for offset in (0, -1, 1):
+                index = np.rint(beam).astype(int)+offset
+                reach = rays[index % BEAMS]
+                error = (abs(index-beam)+.5)*(math.tau/BEAMS)*distance
+                seen |= (np.isfinite(reach) & (reach > distance+resolution/math.sqrt(2))
+                         & (error < resolution/2))
+            if seen.all():
+                return True
+        return False
 
     @property
     def pose(self):
-        if self._correction is None or self._odom is None:
+        return self.map_pose(self._odom)
+
+    def map_pose(self, p):
+        if self._correction is None or p is None:
             return None
         x, y, yaw = self._correction
-        c, s, p = math.cos(yaw), math.sin(yaw), self._odom
+        c, s = math.cos(yaw), math.sin(yaw)
         return (x + c*p.x - s*p.y, y + s*p.x + c*p.y, math.remainder(yaw+p.yaw, math.tau))
 
     def _on_grid(self, grid):
@@ -323,6 +508,11 @@ class Slam:
             raise RuntimeError("无效的 SLAM 栅格")
         # A periodic republish of the previous grid cannot confirm a turn.
         if any(cell >= 0 for cell in grid.data):
+            if self.tracking and self.pose is not None:
+                x, y, _ = self.pose
+                a, b, c, d = self._bounds or (x, y, x, y)
+                self._bounds = min(a, x-.5), min(b, y-.5), max(c, x+.5), max(d, y+.5)
+                grid = cover(grid, self._bounds)
             self.grid = grid
             if not self._moved():
                 self._grid_match_stamp = min(self._matched_stamp, timestamp(grid.header.stamp))

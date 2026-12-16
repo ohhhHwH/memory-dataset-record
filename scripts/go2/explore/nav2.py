@@ -61,6 +61,7 @@ def _stop(processes):
 def launch_nav2(runtime):
     from ament_index_python.packages import get_package_prefix
     from geometry_msgs.msg import Twist
+    from nav_msgs.msg import OccupancyGrid
     from nav2_msgs.action import NavigateToPose
     from rclpy.action import ActionClient
     from std_srvs.srv import Trigger
@@ -90,6 +91,9 @@ def launch_nav2(runtime):
         nav = Navigator(runtime, client, processes, topic)
         sub = node.create_subscription(Twist, topic, nav.receive, 1)
         stack.callback(node.destroy_subscription, sub)
+        costs = node.create_subscription(OccupancyGrid, ns + "/global_costmap/costmap",
+                                         nav.receive_costmap, 1)
+        stack.callback(node.destroy_subscription, costs)
         active = node.create_client(Trigger, ns + "/lifecycle_manager/is_active")
         stack.callback(node.destroy_client, active)
         deadline = time.monotonic() + 24
@@ -108,6 +112,32 @@ class Navigator:
         self.rt, self.client, self.processes, self.topic = runtime, client, processes, topic
         self.pending = self.publisher = None
         self.enabled = False
+        self.costmap = None
+
+    def receive_costmap(self, grid):
+        info = grid.info
+        if (grid.header.frame_id == "map" and info.width and info.height and info.resolution > 0
+                and info.width*info.height == len(grid.data)):
+            self.costmap = time.monotonic(), grid
+
+    def fresh_costmap(self):
+        if self.costmap and time.monotonic()-self.costmap[0] <= 5.:
+            return self.costmap[1]
+        return None
+
+    def lethal(self, goal):
+        grid = self.fresh_costmap()
+        if grid is None:
+            return False
+        info = grid.info
+        p, q = info.origin.position, info.origin.orientation
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        c, s = math.cos(yaw), math.sin(yaw)
+        dx, dy = goal[0]-p.x, goal[1]-p.y
+        x = math.floor((dx*c+dy*s)/info.resolution)
+        y = math.floor((dy*c-dx*s)/info.resolution)
+        return (0 <= x < info.width and 0 <= y < info.height
+                and grid.data[y*info.width+x] >= 100)
 
     def publisher_id(self):
         endpoints = self.rt.node.get_publishers_info_by_topic(self.topic)
@@ -133,7 +163,7 @@ class Navigator:
             self.tick()
         return future.result()
 
-    def _follow(self, stream, result, deadline):
+    def _follow(self, stream, result, deadline, goal):
         from action_msgs.msg import GoalStatus
 
         self.pending = None
@@ -145,6 +175,8 @@ class Navigator:
                 self.tick()
                 if result.done():
                     break
+                if self.lethal(goal):
+                    return "blocked", "新代价地图已将目标标为障碍"
                 now = time.monotonic()
                 if now >= deadline or (last is None and now >= first_by):
                     return "timeout", "Nav2 未按时下发速度或到达目标"
@@ -159,6 +191,8 @@ class Navigator:
                 try:
                     stream.send(*command)
                 except Obstructed as exc:
+                    if getattr(self.rt.slam, "_correction_fault", None):
+                        return "relocalized", str(exc)
                     return "blocked", str(exc)
                 last = stamp
             status = result.result().status
@@ -191,7 +225,7 @@ class Navigator:
                 if not handle.accepted:
                     raise RuntimeError("Nav2 拒绝接收目标")
                 result = handle.get_result_async()
-                outcome, detail = self._follow(stream, result, time.monotonic()+timeout)
+                outcome, detail = self._follow(stream, result, time.monotonic()+timeout, goal)
         finally:
             if result is not None and not result.done():
                 self.wait(handle.cancel_goal_async(), 2.)

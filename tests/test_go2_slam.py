@@ -238,6 +238,17 @@ class SlamIntegration(unittest.TestCase):
                 self.assertGreater(prefix.with_suffix(suffix).stat().st_size, 0)
             with self.assertRaisesRegex(RuntimeError, "覆盖"):
                 slam.save(prefix)
+            # A second namespace and process must load the old graph, match
+            # fresh scans, and write a new graph without modifying the first.
+            original = prefix.with_suffix(".data").read_bytes()
+            with Slam(node, ns+"_next", resume=prefix, initial_pose=(x, 0., 0.)) as resumed:
+                spin_until(lambda: resumed.grid is not None and resumed.pose is not None
+                           and resumed._match_count >= 2, timeout=8.)
+                self.assertAlmostEqual(resumed.pose[0], x, delta=.06)
+                new = Path(tmp) / "fresh" / "map"
+                resumed.save(new)
+                self.assertGreater(new.with_suffix(".data").stat().st_size, len(original))
+                self.assertEqual(prefix.with_suffix(".data").read_bytes(), original)
             timer.cancel()
             with self.assertRaisesRegex(RuntimeError, "同步点云"):
                 spin_until(lambda: False)

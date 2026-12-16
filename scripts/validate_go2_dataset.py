@@ -180,7 +180,8 @@ def _explore_motion(ledger, odometry):
     """Independently check every SDK step against bag receive-time odometry."""
     records = []
     stream = iter(odometry)
-    for step in ledger:
+    pending = next(stream, None)
+    for idx, step in enumerate(ledger):
         if step["event"] == "navigation_leg" and step["move_seen"]:
             action = "navigate"
             begin, end = step["start_ns"], step["stop_ns"]
@@ -192,12 +193,13 @@ def _explore_motion(ledger, odometry):
             continue
         first = last = None
         count = 0
-        for row in stream:
+        # A sparse bag's first sample past this stop may already be the
+        # first sample of the next leg. Keep it until that window is read.
+        while pending is not None and int(pending["t"]) <= end:
+            row, pending = pending, next(stream, None)
             t = int(row["t"])
             if t < begin:
                 continue
-            if t > end:
-                break
             x, y, z, w = (float(row[k]) for k in ("qx", "qy", "qz", "qw"))
             _require(.98 < x*x + y*y + z*z + w*w < 1.02, "探索里程计四元数异常")
             pose = (float(row["x"]), float(row["y"]), math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
@@ -211,9 +213,14 @@ def _explore_motion(ledger, odometry):
         if action == "navigate":
             lateral = dy*math.cos(first[2]) - dx*math.sin(first[2])
             x, y, yaw = step["delta_xy_m_yaw_rad"]
+            motion = math.hypot(dx, dy) >= .02
+            if idx and ledger[idx-1].get("reason") == "sweep":
+                plan = ledger[idx-1]
+                expected = math.remainder(plan["goal_yaw"]-plan["pose"][2], math.tau)
+                motion = abs(math.remainder(angle-expected, math.tau)) <= .3
             ok = (math.hypot(forward-x, lateral-y) <= .05
                   and abs(math.remainder(angle-yaw, math.tau)) <= .08
-                  and (step["outcome"] != "reached" or math.hypot(dx, dy) >= .02))
+                  and (step["outcome"] != "reached" or motion))
         else:
             sign = AXES[action][2]
             ok = sign*angle >= .035 if sign else forward >= .02

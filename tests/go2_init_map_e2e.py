@@ -72,6 +72,8 @@ class RoomSensors(Sensors):
             elapsed = max(0., time.monotonic()-self.walk_start) if self.walk_start else 0.
             stamp = self.get_clock().now().to_msg()
             x = self.x if self.simulated else .05*min(elapsed, 1.8)
+            self.mid_cloud.publish(create_cloud_xyz32(Header(stamp=stamp, frame_id="mid360"),
+                                                       [[-3.-x, 0., 0.]]))
             self.body.publish(create_cloud_xyz32(Header(stamp=stamp, frame_id="base_link"),
                                                  list(room(x, self.y, self.yaw))))
 
@@ -246,7 +248,11 @@ def main():
     closed_loop()
     room_node = RoomSensors()
     try:
-        room_node.run_map("observe", "001")
+        Path("synthetic.yaml").write_text(yaml.safe_dump(
+            dict(source_frame="mid360", translation_xyz_m=[0, 0, 0], rotation_xyzw=[0, 0, 0, 1])))
+        room_node.run_map("observe", "001", "--mid360-extrinsics", "synthetic.yaml")
+        saved = [json.loads(line) for line in Path("raw/session_001/exploration_events.jsonl").read_text().splitlines()]
+        assert saved[-2]["mid360_points"] > 0, saved
         validate()
         room_node.run_map("lost-cloud", "002")
         room_node.run_map("interrupt", "003")
@@ -263,6 +269,12 @@ def main():
         assert report["init_map"]["reason"] == "confirmation_required"
         assert (output/"map/occupancy.pgm").is_file()
         full_simulation(room_node)
+        room_node.run_map("resume", "006", "--resume-map", "datasets/small-room/session_001",
+                          "--initial-pose", "0", "0", "0", "--no-mid360")
+        meta = yaml.safe_load(Path("raw/session_006/meta.yaml").read_text())
+        assert not meta["mid360_required"] and meta["resumed_from"]["map_id"] == "small-room"
+        assert meta["map_snapshot"]["files"]["map/map.data"]["bytes"] > (
+            meta["resumed_from"]["files"]["map/map.data"]["bytes"])
     finally:
         room_node.close()
         rclpy.shutdown()

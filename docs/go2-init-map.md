@@ -20,9 +20,9 @@ source /opt/ros/humble/setup.bash
 python3 -c 'from scripts.go2.explore.nav2 import check_install; check_install()'
 ```
 
-程序自动分配地图名和会话号，也可用 `--map lab_01` 指定地图名。开录前检查底盘、姿态、电量、前摄和 Nav2 依赖。录制开始后，私有 Nav2 接收 SLAM 地图和实时扫描。探索器观察 3 秒，选择一个面向前沿的目标位姿，交给 `NavigateToPose`。到达或受阻时，程序核实停车，等待新的匹配和地图再选点。默认时间预算 900 秒，可用 `--explore-timeout` 设为 5–900 秒。
+程序自动分配地图名和会话号，也可用 `--map lab_01` 指定地图名。开录前检查底盘、姿态、电量、前摄和 Nav2 依赖。录制开始后，私有 Nav2 接收 SLAM 地图和实时扫描。探索器默认观察 3 秒，选择面向前沿的目标位姿，交给 `NavigateToPose`。每段结束后核实停车，等待新的 SLAM 匹配和地图再选点。全程默认不设总时长或步数上限。可用 `--explore-timeout` 指定总秒数，0 表示不限时。每个目标的时间预算随路径长度增长。
 
-查看终端的 `GO2_RESULT` 和退出码。导出目录 `datasets/<地图名>/session_NNN/` 下的 `result.json` 记录状态与路径，`validation.json` 记录校验结果。Nav2 模式下 `attempts` 是尝试次数，`steps` 是观测到 SDK Move 的导航段数，`goals_reached` 是核验通过的前沿目标数。起步引导和受阻的导航段不计入已到达前沿。
+查看终端的 `GO2_RESULT` 和退出码。导出目录 `datasets/<地图名>/session_NNN/` 下的 `result.json` 记录状态与路径，`validation.json` 记录校验结果。Nav2 模式下 `attempts` 是尝试次数，`steps` 是观测到 SDK Move 的导航段数，`goals_reached` 是核验通过的前沿目标数。原地补扫和受阻的导航段不计入已到达前沿。
 
 | 退出码 | 结果 | 输出 |
 | --- | --- | --- |
@@ -33,12 +33,26 @@ python3 -c 'from scripts.go2.explore.nav2 import check_install; check_install()'
 
 去掉 `--confirm-clear` 可用同一入口只检查起点、保存并校验局部观测，底盘不会获得运动控制权。若规划已有动作建议，会报告 `confirmation_required`。原始数据在 `raw/session_NNN/`。常规观察或指定步数的短测仍按下文分步导出。
 
+## 探索策略、续建和双雷达
+
+默认 `frontier_greedy` 先找 6 米内的候选，再看全图。系统记录沿途位姿、到达和失败的前沿，给较大的剩余前沿一次近距离复看机会。有前沿但选不出可达观测点时，默认策略会尝试原地补扫，每圈分四个 90° 目标，最多两圈。补扫过程中仍检查障碍和停车回执。选择 `--explore-strategy mrtsp` 后，探索器对选点用的地图副本去噪，按可通行路径和朝向安排访问顺序，必要时减小目标额外留白再回退到贪心选点。
+
+以下示例只做规划和录制。实动前核对旧图中的实际站位、朝向和现场条件。续建时在 `--resume-map` 后填写已有数据集或原包的会话目录。程序核对五个地图文件的摘要，复制后用 slam_toolbox 的 `deserialize_map` 读入位姿图，在新会话中继续建图。省略 `--initial-pose` 时从旧图首节点开始。参数依次为旧图中的 x、y（米）和航向（弧度）。只使用来源可信、版本兼容的位姿图。历史轨迹和失败名单不会继承。
+
+```bash
+./bin/go2_init_map.sh --explore-all --explore-strategy mrtsp
+./bin/go2_init_map.sh --explore-all --resume-map datasets/lab_01/session_007 --initial-pose 0 0 0
+./bin/go2_init_map.sh --explore-all --no-mid360
+```
+
+默认双雷达录制，机载雷达负责建图。只有机载雷达时加 `--no-mid360`。双雷达已标定时，使用 `--mid360-extrinsics FILE.yaml` 将外部点云加入实时扫描、SLAM 和近场检查。标定文件中的 `source_frame` 是 MID-360 的实际坐标系，`translation_xyz_m` 是在 `base_link` 下的三维平移，`rotation_xyzw` 是从该传感器转入 `base_link` 的单位四元数。UDP 使用 `--mid360-frame` 指定的坐标系，默认 `mid360`。记录原始数据的同时按主机接收时间合入最近 100 毫秒的点，缺失或过期时继续使用机载雷达。检查 `map_saved.mid360_points` 确认有效融合点数。双雷达没有共用硬件时钟，接收时间配对存在误差。
+
 ## 自身回波和近场保护
 
 - 建图、导航扫描和近场检查共用机身过滤规则。在 `base_link` 中过滤躯干范围内的固定回波，并根据 `/lowstate` 的 12 个关节角计算大腿、小腿和脚的位置。只剔除与这些部位几何位置吻合的点。关节角缺失、越界或接收后超过 80 毫秒时，保留躯干范围以外的回波。原始点云保留在录包中，已生成的占据格不会按半径清除。
 - 仅在已核实的平整地面，可另加 `--flat-floor`。该选项专门复核机载雷达下扫时的近地异常回波，要求反向扫描在同一射线更远处和该点下方都观测到地面。默认关闭。存图事件的 `leg_returns` 和 `floor_pairs` 分别记录过滤计数。
-- 前向 0.72 米、转向 0.58 米的实时停车限制仍然生效。左右转向共用机身周围的最近水平距离。曲线行走同时检查前方和转向净空，并在原始栅格上检查接下来 0.6 秒机身扫过的区域。后方未知时可先选择沿当前朝向进入已知空地的起步目标，不向未知区倒车或盲转。
-- 近场否决时先停车和取消当前目标。只有 SDK 确认停车、里程计静止且控制反馈完整，才允许重新观察并尝试其他目标。无可用前沿时最多再等两次地图更新。连续五次导航未到达、起步引导两次后仍需引导，或电量降至 26% 时停止并保存局部结果。控制权冲突、掉线、SLAM 校正跳变、全局超时或异常停车回执会中断本次任务。
+- 前进时检查前方 0.72 米的实时回波，原地转向时检查半径 0.58 米的区域。曲线行走额外检查未来 0.6 秒的机身外廓、转弯和漂移余量。只有起点经现场确认的转身区域及实际穿过未知格的新鲜雷达射线可用于补足盲区。现场确认的区域固定在起点，实测障碍始终生效。
+- 近场否决时先停车和取消当前目标。确认 SDK 停车、里程计静止且控制反馈完整后才重新选点。全程模式遇到较大的 SLAM 校正时，停车并等新地图后重规划。沿用上游的连续五次导航失败及连续 180 秒自由面积未增长超过 1 平方米的停止条件，报告局部结果。SDK 继续执行原有的站姿、电量、通信、急停和独占控制检查。
 
 ## 首次小场地测试
 
@@ -67,16 +81,16 @@ df -h .
 ./bin/go2_init_map.sh --map lab_01 --explore-steps 1 --explore-timeout 45 --confirm-clear
 ```
 
-5. 现场核对动作和数据后，另开一轮可将步数改为 3，时间预算改为 90 秒，并换用新的地图名。每次均从空图开始。不能用增加步数来保证探索完整。对多个房间的长距离自主导航和定位重载需要单独验收。
+5. 需要更多短动作时，可另开一轮设置 `--explore-steps 3`。连续导航使用 `--explore-all`。只有该模式接入 Nav2。
 
 运行中看终端的 `GO2_EXPLORE` 行或在另一个终端查看当前会话的 `exploration_events.jsonl`。按 Ctrl-C 可取消整轮，另一终端也可运行 `./bin/go2_move.sh stop` 请求停止。紧急时直接使用现场急停，不等待网络。中断、超时、数据过期、控制回执异常或存图失败的会话标记为 `incomplete`，只留作排查。
 
 ## 执行顺序
 
 - 在私有命名空间 `/go2_init_<会话前缀>` 启动 Humble 的 `slam_toolbox` 在线建图。机身点云 `/utlidar/cloud_base` 和里程计 `/utlidar/robot_odom` 使用原始时间戳近似配对，最大时间差 50 ms。投影为 720 束 LaserScan。机身点、地面及高度范围之外的点不参与二维投影。私有 TF 链为 `map → odom → base_link → go2_init_laser`。
-- 地图分辨率 5 cm。记录全速 `scan` 和实际送入建图器的 `slam_scan`。平移、转向分别触发关键帧。静止时从 350 毫秒内至多 6 帧同姿态点云取各方向最近回波。单次 SLAM 校正超过 5 cm 或 0.05 rad 将阻止本轮继续探索。使用机载雷达建图，MID-360 点云和 IMU 独立录制，不做未标定的双雷达融合。
-- 录制器确认前摄、两路点云、两路 IMU、里程计、地图、地图位姿、生命周期和 TF 的可用性。MID-360 优先使用 ROS 消息，缺少时尝试 UDP。等待 rosbag2 完成订阅并开窗后，才允许建图进程执行探索。初始化模式不能与 `--sdk-action`、`--duration`、`--wait-for-motion` 或 `--no-mid360` 混用。
-- 全程模式从已知自由格提取邻接未知格的前沿，按至少 8 个格子聚类，根据信息量、距离和净空选取观察位姿。尝试其他目标时跳过失败前沿附近 1 米的范围。私有的全局及局部代价地图使用静态地图层、实时障碍物层和膨胀层。NavFn 在已知区域以 A* 规划，行为树每秒重规划一次，Regulated Pure Pursuit 以 20 Hz 跟踪路径。配置见 `scripts/go2/explore/nav2.yaml` 和 `navigate.xml`。
+- 地图分辨率为 5 cm。机载点云有递增的秒数偏移字段 `time` 时，根据配对里程计的平面速度和角速度做逐点运动补偿。记录全速 `scan` 和实际送入建图器的 `slam_scan`。平移和转向分别触发关键帧。静止时从 350 毫秒内至多 6 帧同姿态点云取最近回波，移动时对齐至多 4 帧并只补缺失束。原始扫描覆盖范围不足时用未知格扩展地图边界，保证机器人位姿在图内。
+- 录制器检查前摄、配置的点云和 IMU、里程计、地图、地图位姿、生命周期及 TF。MID-360 支持 ROS PointCloud2、Livox CustomMsg 和 UDP。等待 rosbag2 完成订阅并开窗后才执行探索。初始化模式不能混用外部运控、移动触发和 `--duration`。
+- 全程按 0.2 米间隔量化位姿。只在选点副本上补足已走轨迹周围 0.4 米和当前位姿周围 0.6 米内的未知格，并叠加最近 5 秒内全局代价图的致命障碍。前沿聚类至少 8 格，常规选点绕过已尝试前沿周围 1 米。复看要求至少 20 格。原图用于覆盖统计和近场核查。NavFn 使用 A* 并允许跨越静态地图的未知空隙。实际运动须通过实时净空检查。行为树每秒重规划一次，Regulated Pure Pursuit 以 20 Hz 跟踪路径。配置见 `scripts/go2/explore/nav2.yaml` 和 `navigate.xml`。
 - 控制器只向会话内的 `tracking_velocity` 发布。只有当前目标已获接收且控制发布者唯一时，监督进程才可将实时指令交给 SDK2。线速度上限 0.12 m/s，角速度上限 0.25 rad/s，禁止倒退和侧移。SDK2 工作进程拒绝超过 100 毫秒的控制包，开始接收指令后 180 毫秒内没有新包就停车，不重复旧速度。跟踪期间检查电量、姿态、关节、前摄新鲜度、里程计方向、机身漂移和 SDK 请求回执。全过程不接入公共 `/cmd_vel`，Nav2 故障时停止探索。
 - `step_limit` 表示短测用完预算，`observe_only` 表示只观察。全程模式在事件中以 `step_limit=-1` 表示不按总步数停止。`no_frontiers` 和 `visited` 只说明当前地图中已无符合条件的候选。实际覆盖范围仍应结合地图和现场边界复核。
 - 停止探索后在录制窗内请求位姿图序列化。rosbag2 刷盘后从窗内提取最后一张有效占据栅格，校验文件、动作和会话身份。地图以会话 ID 和 `map_ref.observed.generation` 区分。板端使用 Robonix 的 `MapLifecycle` 消息，缺少 IDL 的独立测试环境使用私有的 JSON 字符串话题。
@@ -106,7 +120,7 @@ python3 scripts/validate_go2_dataset.py datasets/lab_01/session_007 --decode-med
 
 ## 迁移范围和离线复现
 
-前沿逻辑移植自 [Robonix skill-explore-rbnx 的 frontier_greedy](https://github.com/syswonder/skill-explore-rbnx/tree/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70)，保留了 [上游许可证](../scripts/go2/explore/vendor/LICENSE)。建图采用 [service-map-rbnx 的 slam_toolbox 路线](https://github.com/syswonder/service-map-rbnx/tree/bd90230)。本项目将探索循环嵌入录制器，直接调用本机 SLAM、Nav2 和受监督的 SDK2 工作进程，不依赖 Atlas、MCP 或 Scene。未迁移 MRTSP、语义识别或 Console 地图注册。原有外部服务模式仍可通过 `./bin/record_session.sh --platform go2 --session-type exploration --map NAME` 使用。
+前沿逻辑移植自 [Robonix skill-explore-rbnx 的 frontier、strategies 和 map_opt](https://github.com/syswonder/skill-explore-rbnx/tree/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70)，保留了 [上游许可证](../scripts/go2/explore/vendor/LICENSE)。建图采用 [service-map-rbnx 的 slam_toolbox 路线](https://github.com/syswonder/service-map-rbnx/tree/bd90230)。本项目将探索循环嵌入录制器，直接调用本机 SLAM、Nav2 和受监督的 SDK2 工作进程，不依赖 Atlas、MCP 或 Scene。本地流程负责几何探索，不包含语义识别或 Console 地图注册。原有外部服务模式仍可通过 `./bin/record_session.sh --platform go2 --session-type exploration --map NAME` 使用。
 
 运行环境为 ROS 2 Humble、Cyclone DDS、slam_toolbox、message_filters、NumPy、OpenCV、PyYAML 及已有 GO2 采集组件。实动还需要板载 SDK2 和 ROS 域 0。工作站上使用带 ROS 2 Humble、slam_toolbox 和 Nav2 的本地镜像，默认 `robonix-mapping:latest`。可用 `GO2_TEST_IMAGE` 改名。
 
@@ -115,4 +129,4 @@ python3 scripts/validate_go2_dataset.py datasets/lab_01/session_007 --decode-med
 ./tests/run_go2_ros.sh
 ```
 
-测试容器只含回环网卡，不挂载实机 SDK 工作进程。第一套用合成房间和真实 SLAM 验证转向补图、数据集导出、地图损坏、点云中断、取消及预检。完整命令用例只在隔离的临时副本里替换预检和底盘接口，真实 Nav2 的速度驱动模拟传感器。另测近场否决取消和行进中出现障碍后的路径变化。模拟导出目录标注 `SIMULATION_ONLY.txt`。第二套回归普通 ROS 和 UDP 双雷达录制。测试输出的临时目录保留样本和日志，模拟结果不代表实机已经验证。
+测试容器只含回环网卡，不挂载实机 SDK 工作进程。第一套用合成房间和真实 SLAM 验证转向补图、数据集导出、地图损坏、点云中断、取消及预检。完整命令用例只在隔离的临时副本里替换预检和底盘接口，真实 Nav2 的速度驱动模拟传感器。另测近场否决取消、动态障碍绕行、两道 1 米门的连续穿越、原地补扫、标定点云和旧图续建。模拟导出目录标注 `SIMULATION_ONLY.txt`。第二套回归普通 ROS 和 UDP 双雷达录制。测试输出的临时目录保留样本和日志，模拟结果不代表实机已经验证。

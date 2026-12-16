@@ -42,15 +42,12 @@ class SimulatedChassis:
     def __init__(self, runtime):
         self.runtime = runtime
 
-    def reserve(self):
-        return False
-
     def send(self, v, w):
         assert 0 <= v <= .12 and abs(w) <= .25
         if v or w:
             if v:
                 self.runtime.slam.check_clearance("forward")
-            if w:
+            elif w:
                 self.runtime.slam.check_clearance("turn-left" if w > 0 else "turn-right")
             self.runtime.slam.check_sweep(v, w)
             self.commands += 1

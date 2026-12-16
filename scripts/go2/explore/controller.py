@@ -11,7 +11,7 @@ from ..record_control import DRIVER
 from .launch import BLOCK_REASONS, EXPLORE_ALL
 
 
-def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=False, failed=()):
+def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=False, failed=(), search=None, costmap=None):
     import numpy as np
     from .planner import plan
 
@@ -23,7 +23,8 @@ def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=F
         raise RuntimeError("不支持旋转或非 map 坐标的栅格")
     array = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
     return plan(array, info.resolution, (p.x, p.y), slam.pose, visited=visited,
-                rescan=rescan, confirmed_origin=confirmed_origin, navigation=navigation, failed=failed)
+                rescan=rescan, confirmed_origin=confirmed_origin, navigation=navigation, failed=failed,
+                search=search, costmap=costmap)
 
 
 def step_command(choice, log: Path):
@@ -143,9 +144,7 @@ def _checked_plan(runtime, seen, origin, turns):
                           confirmed_origin=origin)
         if choice["action"]:
             try:
-                if runtime.review_motion() is True:
-                    return dict(choice, action=None, reason="battery_reserve", turn_rad=0.,
-                                step_m=0., battery_pct=runtime.battery[1], reobservations=attempt)
+                runtime.review_motion()
                 runtime.slam.check_clearance(choice["action"])
             except RuntimeError as exc:
                 choice = dict(choice, proposed_action=choice["action"], action=None, turn_rad=0.,
@@ -162,7 +161,8 @@ def explore(runtime, limit, observe, move=execute_step, *, armed=True):
     previous = []
     progress = _Progress()
     steps = 0
-    runtime.emit("exploration_started", step_limit=limit, strategy="frontier_greedy")
+    search = getattr(runtime, "search", None) if limit == EXPLORE_ALL and not armed else None
+    runtime.emit("exploration_started", step_limit=limit, strategy=getattr(search, "strategy", "frontier_greedy"))
     if not limit or limit == EXPLORE_ALL:
         runtime.wait(observe)
     origin = runtime.slam.pose if armed and limit == EXPLORE_ALL else None
@@ -170,7 +170,7 @@ def explore(runtime, limit, observe, move=execute_step, *, armed=True):
     while True:
         runtime.check()
         choice = (_checked_plan(runtime, previous, origin, turns) if armed and limit == EXPLORE_ALL
-                  else decision(runtime.slam, previous, navigation=limit == EXPLORE_ALL))
+                  else decision(runtime.slam, previous, navigation=limit == EXPLORE_ALL, search=search))
         pose = runtime.slam.pose
         runtime.check()
         if choice["action"] and not armed and limit == EXPLORE_ALL:

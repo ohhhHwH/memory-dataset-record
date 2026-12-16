@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import signal
 import select
+import struct
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,13 @@ def _wait_for_motion(node, odom_topic, receiver, bag, stopping, args, window, se
 def _record(session: Path, node, topics: dict, required: list, args, receiver, bind_ip: str | None,
             session_id: str) -> tuple[int, dict, dict]:
     mapping = getattr(args, "mapping", None)
+    forward = None
+    if mapping and getattr(mapping, "mid360", None):
+        mapping.mid360_topic = topics.get("mid360_lidar")
+        if not mapping.mid360_topic:
+            if args.mid360_frame != mapping.mid360["source_frame"]:
+                raise ValueError("MID-360 UDP 坐标系与外参不一致")
+            forward = mapping.mid360_channel
     extra_tf = set() if mapping else {"/tf", "/tf_static"}
     bag_topics = sorted({topic for topic in topics.values() if topic} | extra_tf)
     ros_roles = [*required, *(role for role in MID360_PORTS if topics.get(role))]
@@ -143,6 +151,12 @@ def _record(session: Path, node, topics: dict, required: list, args, receiver, b
             except ValueError:
                 return
             valid_counts[channel] += 1
+            if forward is not None and channel == "points":
+                try:
+                    forward.sendmsg([struct.pack("<Q", receive_ns), data])
+                except BlockingIOError:
+                    # Keep the lossless archive independent of the live scan.
+                    pass
 
         def request_stop(_sig, _frame):
             nonlocal stopping

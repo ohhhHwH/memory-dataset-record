@@ -5,7 +5,7 @@ import time
 
 from .floor import floor_filter
 from .self_filter import LegFilter
-from .guard import Pose, check_health, check_range, cloud_ranges, remote_active
+from .guard import Pose, check_arc, check_health, check_range, cloud_ranges, remote_active
 
 
 def timestamp(stamp):
@@ -29,6 +29,7 @@ class Monitor:
         self.floor = floor_filter()
         self.legs = LegFilter()
         self.clouds = []
+        self.nearby = []
         self.idle_since = None
         self.stop_only = stop_only
         self.operator_clear = operator_clear
@@ -144,8 +145,17 @@ class Monitor:
             excluded = self.legs.classify(msg)
             if self.floor:
                 excluded.update(self.floor.classify(msg))
-            self.clouds.append((time.monotonic(), cloud_ranges(msg, excluded)))
+            nearby = []
+            self.clouds.append((time.monotonic(), cloud_ranges(msg, excluded, nearby=nearby)))
+            self.nearby.append((time.monotonic(), nearby))
+            self.nearby = self.nearby[-8:]
             self.clouds = self.clouds[-8:]
+
+    def check_arc(self, v, w):
+        now = time.monotonic()
+        for stamp, points in self.nearby:
+            if now-stamp <= .4:
+                check_arc(points, v, w)
 
     def ranges(self):
         recent = [v for t, v in self.clouds if time.monotonic()-t <= .40]

@@ -211,6 +211,10 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
     }
     if mapping:
         meta["paired_sweep_floor"] = getattr(args, "flat_floor", False)
+        if getattr(mapping, "source", None):
+            meta["resumed_from"] = mapping.source
+        if getattr(mapping, "mid360", None):
+            meta["mid360_to_base_link"] = mapping.mid360
         meta["init_map"] = {"status": "FAIL", "session_id": session_id, "map_id": args.map_id}
         meta["motion_source"] = "explore" if args.explore_steps else None
         try:
@@ -334,7 +338,7 @@ def _deliver_map(session: Path, map_id: str) -> int:
                    raw=str(session), map=str(destination / "map/occupancy.yaml"),
                    validation=str(destination / "validation.json"))
     if result.get("navigation") == "nav2":
-        summary.update({k: result[k] for k in ("navigation", "attempts", "goals_reached")})
+        summary.update({k: result[k] for k in ("navigation", "strategy", "attempts", "goals_reached")})
     (destination / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                              encoding="utf-8")
     print("GO2_RESULT " + json.dumps(summary, ensure_ascii=False))

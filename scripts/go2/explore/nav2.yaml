@@ -8,7 +8,9 @@ __NS__:
         plugin: nav2_navfn_planner/NavfnPlanner
         tolerance: 0.05
         use_astar: true
-        allow_unknown: false
+        # Like Robonix, route across gaps in the static scan. The velocity
+        # supervisor still checks newly swept ground and current raw returns.
+        allow_unknown: true
 
   controller_server:
     ros__parameters:
@@ -56,6 +58,7 @@ __NS__:
         robot_base_frame: base_link
         update_frequency: 5.0
         publish_frequency: 2.0
+        always_send_full_costmap: true
         transform_tolerance: 0.3
         resolution: 0.05
         track_unknown_space: true

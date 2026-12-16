@@ -9,11 +9,17 @@ import math
 import numpy as np
 
 from ..control.guard import TURN_DRIFT_M, TURN_RADIUS_M
-from .vendor.frontier import anchor_cell, cluster_frontiers, find_frontier_cells, greedy_score
+from .vendor.frontier import GridView, anchor_cell, cluster_frontiers, find_frontier_cells
 
 # Same footprint and padding as the onboard turn guard.
 HALF_LENGTH, HALF_WIDTH, MARGIN = .40, .25, .05
+# Only for the bounded short-step diagnostic. Full exploration uses Search.
 MAX_ENTRY_M = 1.2
+
+
+def greedy_score(cluster, travel, clearance, revisited=False):
+    penalty = 1.5 if revisited else 0.
+    return cluster.size / (travel + penalty + 1.) * min(clearance, .8) / .8
 
 
 def _numbers(values, n):
@@ -173,11 +179,12 @@ def _pivot(grid, free, along, across, res, pose, groups, result, confirmed_origi
                 path=[[float(px), float(py)]])
 
 
-def sweep_clear(grid, pose, v, w):
+def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
     """Check the next 0.6 s of the padded footprint against the original grid.
 
-    Unknown cells under the current stance cannot authorize new ground.
-    Actual hits remain occupied even under the body.
+    Fresh real rays can resolve unknown cells before the next map update.
+    The initially confirmed turning area stays fixed in the world. Actual
+    hits always take precedence.
     """
     info = grid.info
     res = info.resolution
@@ -200,30 +207,49 @@ def sweep_clear(grid, pose, v, w):
     pad = res/math.sqrt(2)
     length, width = HALF_LENGTH+MARGIN+pad, HALF_WIDTH+MARGIN+pad
     occupied = patch[j, i] > 0
-    if np.any(occupied & (np.abs(a) <= length) & (np.abs(b) <= width)):
+
+    def touches(along, across):
+        # Distance from the cell centre to the padded rectangle. Adding the
+        # cell half diagonal on both axes double counts it at each corner.
+        ex = np.maximum(0., np.abs(along)-(HALF_LENGTH+MARGIN))
+        ey = np.maximum(0., np.abs(across)-(HALF_WIDTH+MARGIN))
+        return ex*ex+ey*ey <= pad*pad
+
+    if np.any(occupied & touches(a, b)):
         return False
+    if confirmed_origin is not None:
+        cx, cy = confirmed_origin[:2]
+        confirmed = np.hypot(dx+px-cx, dy+py-cy) <= TURN_RADIUS_M
+        check = occupied | ~confirmed
+    else:
+        check = np.ones_like(occupied)
     # On a straight departure the unobserved rear is receding. For turns
     # require evidence around the whole body outside its current footprint.
     if abs(w) < 1e-4:
-        return not np.any((a > HALF_LENGTH-pad) & (a <= length+.6*v) & (np.abs(b) <= width))
-    outside = (np.abs(a)+pad > HALF_LENGTH) | (np.abs(b)+pad > HALF_WIDTH)
-    if v > 2*length*abs(w):
-        # Both rear corners recede during small forward steering corrections.
-        # Check all leading ground and any lateral extension of the envelope.
-        outside = (a > HALF_LENGTH-pad) | (np.abs(b) > width)
-    for t in (.15, .30, .45, .60):
-        angle = w*t
-        u, z = math.cos(angle), math.sin(angle)
-        tx, ty = v*z/w, v*(1-u)/w
-        if np.any((occupied | outside) & (np.abs(u*(a-tx)+z*(b-ty)) <= length)
-                  & (np.abs(u*(b-ty)-z*(a-tx)) <= width)):
-            return False
-    return True
+        swept = (a > HALF_LENGTH-pad) & (a <= length+.6*v) & (np.abs(b) <= width)
+    else:
+        outside = (np.abs(a)+pad > HALF_LENGTH) | (np.abs(b)+pad > HALF_WIDTH)
+        if v > 2*length*abs(w):
+            # Both rear corners recede during small steering corrections.
+            outside = (a > HALF_LENGTH-pad) | (np.abs(b) > width)
+        swept = np.zeros_like(occupied)
+        for t in (.15, .30, .45, .60):
+            angle = w*t
+            u, z = math.cos(angle), math.sin(angle)
+            tx, ty = v*z/w, v*(1-u)/w
+            swept |= touches(u*(a-tx)+z*(b-ty), u*(b-ty)-z*(a-tx))
+        swept &= occupied | outside
+    remaining = swept & check
+    if not np.any(remaining):
+        return True
+    if np.any(remaining & occupied) or observed is None:
+        return False
+    return observed(a[remaining], b[remaining], res)
 
 
 def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
          pose: tuple[float, float, float], *, visited=(), rescan=False, confirmed_origin=None,
-         navigation=False, failed=()) -> dict:
+         navigation=False, failed=(), search=None, costmap=None, strategy="frontier_greedy") -> dict:
     """Choose a navigation goal or bounded short action, in meters and radians.
 
     A missing action is a stop condition, never a claim of complete coverage.
@@ -243,6 +269,14 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
     failed = [_numbers(v, 2) for v in failed]
     start = (px-ox, py-oy)
     h, w = grid.shape
+
+    if navigation:
+        from .search import Search
+        if search is None:
+            search = Search(strategy)
+            search.reached.extend(visited)
+            search.failed.extend(failed)
+        return search.choose(GridView(grid, res, ox, oy, w, h), (px, py, yaw), costmap)
 
     def cell(point):
         return math.floor(point[0]/res), math.floor(point[1]/res)
@@ -282,8 +316,8 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
     extent = .5*res*(abs(c)+abs(s))
     free[ys, xs] |= (unknown & (np.abs(along)+extent <= HALF_LENGTH+1e-9)
                      & (np.abs(across)+extent <= HALF_WIDTH+1e-9))
-    cells = find_frontier_cells(np.where(free, 0, grid))
-    clusters = cluster_frontiers(cells, min_size=8 if navigation else 3)
+    cells = find_frontier_cells(GridView(np.where(free, 0, grid), res, ox, oy, w, h))
+    clusters = cluster_frontiers(cells, min_size=3)
     result["frontiers"] = len(clusters)
 
     def recover():
@@ -293,24 +327,17 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
                           clusters, result, confirmed_origin, dx, dy)
         return result
 
-    if navigation:
-        if ((local > 0) & (np.abs(along) <= HALF_LENGTH+MARGIN+pad)
-                & (np.abs(across) <= HALF_WIDTH+MARGIN+pad)).any():
-            return result
-    elif ((local > 0) & (x*x+y*y <= radius**2)).any():
+    if ((local > 0) & (x*x+y*y <= radius**2)).any():
         return recover()
     if not clusters:
-        # For a completed observation ignore sub-threshold lidar speckle.
-        small = len(cells) and not (navigation and visited)
-        return {**result, "reason": "small_frontiers" if small else "no_frontiers"}
+        return {**result, "reason": "small_frontiers" if len(cells) else "no_frontiers"}
 
     room = _clearance(free, res)
     # Every point in a safe cell has clearance, including edges between cells.
     safe = room >= radius
     seed = cell(start)
     entry = start
-    blind_rear = (unknown & (along < 0) & (x*x+y*y <= radius**2)).any()
-    if not safe[seed[1], seed[0]] and (not navigation or blind_rear):
+    if not safe[seed[1], seed[0]]:
         # A forward-facing scan can leave the rear unobserved. Only a straight
         # departure into known ground is possible here. Test the swept capsule
         # to the first fully observed turning site, with no blind turn or
@@ -342,16 +369,7 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
                 break
         if entry is None:
             return {**result, "reason": "unreachable"}
-        if navigation and math.dist(entry, start) >= .2:
-            return dict(result, action="navigate", reason="departure", goal=world(entry),
-                        goal_yaw=yaw)
-
-    if navigation:
-        # Rank observation poses only. Nav2 owns reachability and re-routes
-        # around obstacles, including those absent from this SLAM snapshot.
-        costs = np.where(safe, np.hypot(dx, dy[:, None])/res, np.inf)
-    else:
-        costs, parents = _search(safe, seed)
+    costs, parents = _search(safe, seed)
     best = None
     visited_groups = 0
     for group in clusters:
@@ -370,7 +388,7 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
             if seen <= .25:
                 reached = True
                 continue
-            if (math.dist(start, target) < (.25 if navigation else .10)
+            if (math.dist(start, target) < .10
                     or math.dist((ax, ay), target) >= math.dist(start, (ax, ay))):
                 continue
             travel = costs[goal[1], goal[0]]*res + math.dist(start, entry)
@@ -384,12 +402,6 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
         return {**result, "reason": reason}
 
     _, goal, anchor = best
-    if navigation:
-        gx, gy = center(goal)
-        ax, ay = center(anchor)
-        heading = math.atan2(ay-gy, ax-gx)
-        return dict(result, action="navigate", reason="frontier", frontier=world((ax, ay)),
-                    goal=world((gx, gy)), goal_yaw=heading)
     path = []
     node = goal
     while node is not None:

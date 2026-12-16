@@ -59,36 +59,27 @@ class Runtime:
         self.owner = None
         self.cancelled = False
         self.deadline = time.monotonic() + 80
-        self.battery = None
-        self.reserve = None
-        if (getattr(args, "confirm_clear", False)
-                and getattr(args, "steps", 0) != EXPLORE_ALL
-                and os.getenv("GO2_PAIRED_SWEEP_FLOOR") == "1"):
-            from unitree_go.msg import LowState
-            from rclpy.qos import QoSProfile, ReliabilityPolicy
-            self.reserve = 26
-            node.create_subscription(LowState, "/lowstate", self._battery,
-                                     QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.search = None
 
-    def _battery(self, msg):
-        self.battery = (time.monotonic(), msg.bms_state.soc)
-
-    def review_motion(self):
-        # The single-threaded planner can run longer than a lidar period.
-        # Drain callbacks and require two new samples before authorizing a step.
+    def review_motion(self, planned_at=None):
+        # Verify the latest sensor samples against the planning snapshot.
         start = time.monotonic()
-        pose = self.slam.pose
+        pose = planned_at or self.slam.pose
         while len(self.slam._near) < 2 or self.slam._near[-2][0] <= start:
             if time.monotonic()-start > .6:
                 raise RuntimeError("规划后缺少两帧新点云")
             self.tick()
         now = self.slam.pose
+        if self.slam.tracking and self.slam._correction_fault:
+            self.refresh()
+            return True
+        if planned_at is not None:
+            # Nav2 computes the path from live TF, so ordinary pose noise does
+            # not invalidate an absolute goal. Reuse the arrival tolerances.
+            from .mission import arrived
+            return not arrived(now, planned_at)
         if math.dist(now[:2], pose[:2]) > .01 or abs(math.remainder(now[2]-pose[2], math.tau)) > .025:
             raise RuntimeError("规划后位姿改变，需重规划")
-        if self.reserve is not None:
-            if not self.battery or time.monotonic()-self.battery[0] > .25:
-                raise RuntimeError("电量读数缺失或过期")
-            return self.battery[1] <= self.reserve
         return False
 
     def cancel(self, *_):
@@ -111,6 +102,8 @@ class Runtime:
         self.check()
         if self.slam.pose is not None and self.slam.grid is not None:
             self.outputs.publish(self.slam)
+            if self.search is not None:
+                self.search.track(self.slam.pose)
 
     def wait(self, seconds):
         until = time.monotonic() + seconds
@@ -125,6 +118,8 @@ class Runtime:
             if time.monotonic() > deadline:
                 raise RuntimeError("停车后未收到新点云匹配及对应地图")
             self.tick()
+        if self.slam.tracking:
+            self.slam._correction_fault = None
 
     def emit(self, event, **kwargs):
         entry = dict(event=event, timestamp_ns=time.time_ns(), run_id=self.args.session,
@@ -139,6 +134,7 @@ class Runtime:
         self.slam.save(self.session / "map/map")
         self.outputs.publish(self.slam)
         self.emit("map_saved", generation=self.args.generation,
+                  mid360_points=self.slam.mid360.samples if self.slam.mid360 else 0,
                   leg_returns=self.slam.leg_returns, floor_pairs=self.slam.floor.count if self.slam.floor else 0)
         self.wait(.25)
 
@@ -155,9 +151,22 @@ class Runtime:
         if start.get("start") != self.args.session or not Path(start["path"]).is_dir():
             raise RuntimeError("缺少匹配的录制启动消息")
         self.session = Path(start["path"])
-        self.deadline = time.monotonic() + (self.args.timeout if self.args.steps else self.args.observe + 15)
+        if start.get("mid360"):
+            from .fusion import Mid360
+            mid = self.slam.mid360 = Mid360(start["mid360"])
+            if start["topic"]:
+                mid.subscribe(self.node, start["topic"], self.slam._cleanup)
+            else:
+                mid.channel = self.slam._cleanup.enter_context(socket.socket(fileno=self.args.mid360_fd))
+                mid.channel.setblocking(False)
+        budget = self.args.timeout if self.args.steps else self.args.observe + 15
+        self.deadline = time.monotonic()+budget if budget else math.inf
         try:
+            if self.args.steps == EXPLORE_ALL:
+                from .search import Search
+                self.search = Search(self.args.strategy)
             if self.args.steps == EXPLORE_ALL and self.args.confirm_clear:
+                self.slam.confirmed_odom = self.slam._odom
                 from .mission import navigate_frontiers
                 from .nav2 import launch_nav2
                 from ..control.tracking import tracking_driver
@@ -178,17 +187,21 @@ def main():
     parser.add_argument("--ready", type=Path, required=True)
     parser.add_argument("--session", required=True)
     parser.add_argument("--map", required=True)
+    parser.add_argument("--resume-prefix", type=Path)
+    parser.add_argument("--initial-pose", nargs=3, type=float)
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--steps", type=int, required=True)
+    parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
     parser.add_argument("--timeout", type=int, required=True)
     parser.add_argument("--observe", type=float, required=True)
     parser.add_argument("--confirm-clear", action="store_true")
     parser.add_argument("--stop-fd", type=int)
+    parser.add_argument("--mid360-fd", type=int)
     args = parser.parse_args()
     if (not EXPLORE_ALL <= args.steps <= 50
             or (args.steps != EXPLORE_ALL and bool(args.steps) != args.confirm_clear)
             or (args.stop_fd is not None) != args.confirm_clear
-            or args.parent != os.getppid() or not 5 <= args.timeout <= 900):
+            or args.parent != os.getppid() or args.timeout < (0 if args.steps == EXPLORE_ALL else 1)):
         parser.error("初始化监督参数无效")
     ns = "/go2_init_" + args.session[:12]
     with ExitStack() as stack:
@@ -196,7 +209,8 @@ def main():
         stack.callback(rclpy.shutdown)
         node = rclpy.create_node("go2_init_map", namespace=ns)
         stack.callback(node.destroy_node)
-        slam = stack.enter_context(Slam(node, ns, tracking=args.steps == EXPLORE_ALL and args.confirm_clear))
+        slam = stack.enter_context(Slam(node, ns, tracking=args.steps == EXPLORE_ALL,
+                                        resume=args.resume_prefix, initial_pose=args.initial_pose))
         runtime = Runtime(args, node, slam, Outputs(node, ns, args))
         if args.confirm_clear:
             from ..drive import claim_owner, onboard_interface

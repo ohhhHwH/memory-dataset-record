@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from .camera import FrontCamera
-from .guard import Obstructed, TURN_DRIFT_M, check_range
+from .guard import TURN_DRIFT_M, check_range, tracking_action
 from .session import Session, WORKER, worker_env
 from .state import Monitor
 from ..drive import onboard_interface
@@ -38,9 +38,6 @@ class TrackingDriver:
     def __init__(self, runtime, session):
         self.rt, self.session = runtime, session
 
-    def reserve(self):
-        return self.session.m.low.bms_state.soc <= 26
-
     @contextmanager
     def stream(self):
         s = self.session
@@ -54,7 +51,7 @@ class TrackingDriver:
         m.tracking = deque()
         m.worker_active = True
         channel, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        cmd = [str(WORKER), s.iface, "track", "0", "180"]
+        cmd = [str(WORKER), s.iface, "track", "0", "0"]
         with channel, child, subprocess.Popen(cmd, stdin=child, stdout=subprocess.PIPE, bufsize=0,
                                                pass_fds=(s.owner.fileno(),), env=worker_env(s.owner)) as proc:
             child.close()
@@ -132,14 +129,12 @@ class TrackingStream:
             raise RuntimeError("跟踪期间里程计速度异常")
         self.check_progress(m.pose, time.monotonic())
         if v or w:
-            if m.low.bms_state.soc <= 26:
-                raise Obstructed("已到电量保留值")
             if m.stop_count != self.stops:
                 raise RuntimeError("缺少中途停车反馈")
-            ranges = m.ranges()
-            for action in (("forward",) if v else ()) + (("turn-left" if w > 0 else "turn-right",) if w else ()):
-                check_range(ranges, action)
-                self.rt.slam.check_clearance(action)
+            action = tracking_action(v, w)
+            check_range(m.ranges(), action)
+            m.check_arc(v, w)
+            self.rt.slam.check_clearance(action)
             self.rt.slam.check_sweep(v, w)
             self.commands += 1
             self.moving = True

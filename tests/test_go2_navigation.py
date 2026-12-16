@@ -20,6 +20,20 @@ def twist(v, w, lateral=0.):
 
 
 class Bridge(unittest.TestCase):
+    def test_pose_jitter_does_not_starve_nav2_and_corrections_replan(self):
+        from scripts.go2.explore.worker import Runtime
+        import time
+
+        slam = NS(pose=(.016, 0., .03), _near=[], tracking=True, _correction_fault=None)
+        rt = Runtime(None, None, slam, None)
+        rt.tick = lambda: slam._near.append((time.monotonic(), {}))
+        rt.refresh = Mock()
+        self.assertFalse(rt.review_motion((0., 0., 0.)))
+        self.assertTrue(rt.review_motion((.5, 0., 0.)))
+        slam._correction_fault = "map correction"
+        self.assertTrue(rt.review_motion(slam.pose))
+        rt.refresh.assert_called_once()
+
     def test_preserves_curvature_and_refuses_unsafe_velocity(self):
         self.assertEqual(nav2.velocity(twist(.10, -.5)), (.05, -.25))
         for command in (twist(-.01, 0.), twist(.13, 0.), twist(.1, math.nan),
@@ -47,8 +61,9 @@ class Bridge(unittest.TestCase):
             with self.assertRaises(Obstructed):
                 stream.send(.1, 0.)
             m.low.bms_state.soc = 26
-            with self.assertRaises(Obstructed):
-                stream.send(0., .1)
+            stream.send(0., .1)
+            self.assertTrue(b.recv(16))
+            m.tracking.clear()
             m.stop_count += 1
             with self.assertRaises(RuntimeError):
                 stream.send(0., 0.)
@@ -103,13 +118,13 @@ class NavigationPlanning(unittest.TestCase):
         dx, dy = (a-b for a, b in zip(first["frontier"], first["goal"]))
         self.assertAlmostEqual(first["goal_yaw"], math.atan2(dy, dx))
         second = self.decide(failed=[first["frontier"]])
-        self.assertGreater(math.dist(second["frontier"], first["frontier"]), 1.)
+        self.assertEqual(second["reason"], "unreachable")
 
     def test_blind_rear_departure_then_check_for_actual_obstacles(self):
         self.data[:, :40] = -1
         first = self.decide()
-        self.assertEqual(first["reason"], "departure")
-        self.assertEqual(first["goal_yaw"], 0.)
+        self.assertEqual(first["reason"], "frontier")
+        self.assertIsNotNone(first["frontier"])
         self.assertTrue(self.clear(.10, 0.))
         self.assertFalse(self.clear(0., .22))
         self.data[60, 38] = 100
@@ -135,7 +150,10 @@ class Mission(unittest.TestCase):
         self.rt.emit = self.emit
         self.rt.save.side_effect = lambda: self.emit("map_saved", generation=2)
         self.driver, self.nav = Mock(), Mock()
-        self.driver.reserve.return_value = False
+        self.rt.search = NS(strategy="frontier_greedy", reached=[], failed=[], empty_sweeps=0)
+        self.rt.search.record = lambda choice, ok: (self.rt.search.reached if ok else
+                                                   self.rt.search.failed).append(choice["frontier"])
+        self.rt.review_motion.return_value = False
         self.nav.navigate.side_effect = self.navigate
         self.stop_ack = True
 
@@ -153,7 +171,7 @@ class Mission(unittest.TestCase):
                     delta_xy_m_yaw_rad=[2. if ok else 0., 0., 0.])
 
     def execute(self, retry=True):
-        def choose(slam, visited, navigation, failed):
+        def choose(slam, visited, navigation, failed, **kwargs):
             self.assertTrue(navigation)
             if visited or (failed and not retry):
                 return dict(action=None, reason="no_frontiers" if visited else "unreachable",
@@ -203,3 +221,35 @@ class Mission(unittest.TestCase):
             self.execute()
         self.assertEqual(self.nav.navigate.call_count, 1)
         self.rt.save.assert_not_called()
+
+    def test_four_quarters_replan_and_verify_angular_motion_in_bag(self):
+        search = self.rt.search
+        search.record = lambda choice, ok: None
+        sweep = dict(action="navigate", reason="sweep", goal=[0., 0.], goal_yaw=math.pi/2,
+                     frontier=None, area_m2=10., frontiers=1)
+        done = dict(action=None, reason="scan_exhausted", area_m2=10., frontiers=1)
+        rows = []
+
+        def navigate(goal, driver, timeout):
+            self.assertEqual(timeout, 15.)
+            stamp = self.events[-1]["timestamp_ns"]+10
+            initial = self.rt.slam.pose[2]
+            for i in range(3):
+                angle = initial+i*math.pi/4
+                rows.append(dict(t=stamp+10*i, x=0., y=0., qx=0., qy=0.,
+                                 qz=math.sin(angle/2), qw=math.cos(angle/2)))
+            self.rt.slam.pose = goal
+            return dict(start_ns=stamp, stop_ns=stamp+50, stopped=True, sdk_stop_ack=True, sdk_exit=0,
+                        commands=150, move_seen=True, outcome="reached", delta_xy_m_yaw_rad=[0., 0., math.pi/2])
+
+        self.nav.navigate.side_effect = navigate
+        with patch.object(mission, "decision", side_effect=[sweep, done]):
+            mission.navigate_frontiers(self.rt, self.nav, self.driver)
+        result = launch.result(self.events, self.meta, -1)
+        self.assertEqual((result["status"], result["steps"], result["goals_reached"]), ("BLOCKED", 4, 0))
+        self.assertEqual(len(_explore_motion(self.events, rows)), 4)
+        self.events[2]["delta_xy_m_yaw_rad"][2] *= -1
+        with self.assertRaises(ValueError):
+            launch.result(self.events, self.meta, -1)
+        with self.assertRaises(ValueError):
+            _explore_motion(self.events, rows)

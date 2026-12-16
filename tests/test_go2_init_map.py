@@ -83,8 +83,9 @@ class InitMapTest(unittest.TestCase):
                    ["--explore-steps", "-1", "--confirm-clear"],
                    ["--explore-all", "--explore-steps", "0", "--confirm-clear"],
                    ["--explore-all", "--explore-steps", "3", "--confirm-clear"],
-                   ["--explore-all", "--confirm-clear", "--explore-timeout", "901"],
-                   ["--explore-steps", "51", "--confirm-clear"], ["--duration", "3"], ["--no-mid360"],
+                   ["--explore-all", "--confirm-clear", "--explore-timeout", "-1"],
+                   ["--explore-steps", "51", "--confirm-clear"], ["--duration", "3"],
+                   ["--no-mid360", "--mid360-extrinsics", "config.yaml"], ["--initial-pose", "0", "0", "0"],
                    ["--wait-for-motion"], ["--observe-seconds", "nan"], ["--camera", "d435i"],
                    ["--sdk-action", "left", "--confirm-clear"], ["--explore-timeout", "0"]]
         for extra in (["--probe"], ["--domain-id", "1"]):
@@ -107,6 +108,17 @@ class InitMapTest(unittest.TestCase):
         self.assertIn("--confirm-clear", cmd)
         self.assertEqual(cmd[cmd.index("--timeout")+1], "600")
         self.assertEqual(mapping.timeout_ns, 625_000_000_000)
+
+    def test_all_has_no_total_limit_and_supports_longer_user_budgets(self):
+        argv = ["record", "--init-map", "--session-type", "exploration", "--explore-all",
+                "--explore-strategy", "mrtsp", "--no-mid360", "--observe-seconds", "7"]
+        for extra, expected in (([], float("inf")), (["--explore-timeout", "3600"], 3625*10**9)):
+            with patch.object(sys, "argv", argv+extra), patch.object(record_go2, "_settings", side_effect=StopIteration), \
+                    patch.object(record_go2, "_configure_session") as configure, self.assertRaises(StopIteration):
+                record_go2.main()
+            mapping = launch.Mapping(configure.call_args.args[0], "a", Path("."))
+            self.assertIn("mrtsp", mapping.command)
+            self.assertEqual(mapping.timeout_ns, expected)
 
     def test_explore_all_requires_evidence_of_frontier_exhaustion(self):
         rt = Mock()
@@ -165,6 +177,7 @@ class InitMapTest(unittest.TestCase):
 
     def test_unarmed_never_calls_driver_and_blocked_is_not_success(self):
         rt, move = Mock(), Mock()
+        rt.search.strategy = "mrtsp"
         rt.slam.pose = [0., 0., 0.]
         log = []
         def emit(event, **kw):
@@ -180,6 +193,7 @@ class InitMapTest(unittest.TestCase):
                     stop_reason="mapping_finished", capture_start_ns=0, capture_end_ns=10,
                     map_ref={"observed": dict(map_id="room", generation=1, mode="mapping")})
         result = launch.result(log, meta, launch.EXPLORE_ALL)
+        self.assertEqual(result["strategy"], "mrtsp")
         self.assertEqual((result["status"], result["reason"]), ("BLOCKED", "confirmation_required"))
         log[-1]["status"] = "PASS"
         with self.assertRaises(ValueError):

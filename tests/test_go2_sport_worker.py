@@ -183,7 +183,7 @@ class SportWorker(unittest.TestCase):
 
     def test_tracking_accepts_new_bounded_commands_and_stops_on_loss(self):
         for fault in ("none", "drop", "repeat", "before_classic", "reverse", "nan", "limit"):
-            with self.subTest(fault=fault), self.worker("track", 0, 30) as (proc, channel, _):
+            with self.subTest(fault=fault), self.worker("track", 0, 0) as (proc, channel, _):
                 self.ready(proc)
                 if fault != "before_classic":
                     channel.send(b"CLASSIC")
@@ -206,6 +206,7 @@ class SportWorker(unittest.TestCase):
 
     def test_reject_before_sdk_init(self):
         for options in [dict(owner="missing"), dict(owner="wrong"), dict(socket_type=socket.SOCK_STREAM),
+                        dict(action="track", speed=0, duration=-1), dict(action="track", speed=0, duration=1e18),
                         dict(action="jump"), dict(action="turn-right", speed=0.251),
                         dict(duration=1.0), dict(action="turn-left", speed=0.25, duration=1.5),
                         *(dict(speed=v) for v in (0, -0.1, 0.121, "inf", "nan", "0.1x")),

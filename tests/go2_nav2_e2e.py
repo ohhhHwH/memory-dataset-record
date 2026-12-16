@@ -23,7 +23,7 @@ class Room:
         self.slam = self
         self.node = n = rclpy.create_node("go2_sim", namespace=self.namespace)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.grid = n.create_publisher(OccupancyGrid, "occupancy", qos)
+        self.grid_pub = n.create_publisher(OccupancyGrid, "occupancy", qos)
         self.tf = n.create_publisher(TFMessage, "tf", 100)
         self.odom = n.create_publisher(Odometry, "odom", 10)
         self.scan = n.create_publisher(LaserScan, "scan", 5)
@@ -48,7 +48,7 @@ class Room:
         grid.info.origin.position.x, grid.info.origin.position.y = -4., -4.
         grid.info.origin.orientation.w = 1.
         grid.data = [0]*32000
-        self.grid.publish(grid)
+        self.grid_pub.publish(grid)
 
     def sensors(self):
         now = time.monotonic()
@@ -73,6 +73,10 @@ class Room:
         msg.angle_min, msg.angle_increment = -math.pi, math.tau/720
         msg.angle_max = math.pi-msg.angle_increment
         msg.range_min, msg.range_max = .22, 12.
+        msg.ranges = self.laser_ranges(msg)
+        self.scan.publish(msg)
+
+    def laser_ranges(self, msg):
         ranges = [3.5]*720
         if self.obstacle:
             dx, dy = 1.25-self.x, -.12-self.y
@@ -83,8 +87,7 @@ class Room:
                 b = dx*math.sin(angle)-dy*math.cos(angle)
                 if a > 0 and abs(b) < .12:
                     ranges[i] = a-math.sqrt(.12**2-b*b)
-        msg.ranges = ranges
-        self.scan.publish(msg)
+        return ranges
 
     def tick(self):
         rclpy.spin_once(self.node, timeout_sec=.01)

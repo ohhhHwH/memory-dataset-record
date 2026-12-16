@@ -2,7 +2,7 @@
 
 [1. 初始化建图录制](docs/go2-init-map.md) · [控制和联动录制指南](docs/go2-sdk-move.md) · [现场录制与数据格式](docs/方案/5-GO2巡检录制流程.md)
 
-全程探索需要 ROS 2 Humble 的 Nav2、slam_toolbox 和重新构建的 SDK2 工作进程。用 `./bin/go2_init_map.sh --explore-all` 只检查起点并导出局部观测。确认场地封闭、无外接线、净空并有急停看护后，执行 `./bin/go2_init_map.sh --explore-all --confirm-clear` 会启动私有 Nav2，持续跟踪前沿目标、避障、重规划，并自动录制、导出和校验。最终检查 `GO2_RESULT`，`BLOCKED` 表示未完成探索。
+全程探索需要 ROS 2 Humble 的 Nav2、slam_toolbox 和重新构建的 SDK2 工作进程。用 `./bin/go2_init_map.sh --explore-all` 只检查起点并导出局部观测。确认场地封闭、无外接线、净空并有急停看护后，执行 `./bin/go2_init_map.sh --explore-all --confirm-clear` 会启动私有 Nav2，持续跟踪前沿目标、避障、重规划，并自动录制、导出和校验。全程默认采用 Robonix 的 `frontier_greedy`，不设总时长上限。支持 `--explore-strategy mrtsp` 和 `--resume-map 会话目录`。单雷达可加 `--no-mid360`，已标定双雷达可加 `--mid360-extrinsics 标定文件`。最终检查 `GO2_RESULT`，`BLOCKED` 表示未完成探索。
 
 在 GO2 Jetson 上先执行 `./bin/go2_move.sh build`。用 `./bin/go2_move.sh check --camera` 核对相机、姿态、点云和各方向限制。
 用 `./bin/go2_move.sh turn-pair --camera` 预览左右转。普通动作命令默认只预览，实机执行条件见指南。
