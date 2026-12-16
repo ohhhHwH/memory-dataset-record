@@ -1,4 +1,4 @@
-"""Drive the actual Explore mission and Nav2 through two one-metre doorways."""
+"""Drive the actual Explore mission and Nav2 through two doorways."""
 from array import array
 import argparse
 from contextlib import contextmanager
@@ -22,13 +22,18 @@ from scripts.go2.control.guard import Obstructed, check_arc, check_range, cloud_
 
 
 class Rooms(Room):
-    def __init__(self, strategy):
+    def __init__(self, strategy, narrow=False):
         self.search = Search(strategy)
         self.events = []
         self.args = SimpleNamespace(confirm_clear=True, observe=.6)
         self.owner = object()
         self.doors = [1., 3.1]
+        self.half_opening = .42 if narrow else .5
         super().__init__()
+        # Simulate the observed lack of response to low commands. These
+        # thresholds describe this fixture, not the GO2's firmware.
+        self.drive_deadband = .075
+        self.pivot_deadband = .10
 
     @property
     def pose(self):
@@ -46,7 +51,7 @@ class Rooms(Room):
         data = np.zeros(x.shape, np.int8)
         data[(x == 0) | (x == 143) | (y == 0) | (y == 63)] = 100
         for door in self.doors:
-            data[(x == round((door+1.2)/.05)) & (np.abs((y+.5)*.05-1.6) > .5)] = 100
+            data[(x == round((door+1.2)/.05)) & (np.abs((y+.5)*.05-1.6) > self.half_opening)] = 100
         # Reveal the next room behind each door only after crossing its sill.
         for door in self.doors:
             if self.x < door+.12:
@@ -64,7 +69,7 @@ class Rooms(Room):
                                 (np.where(v > 0, 1.55, -1.55)-self.y)/v)
             for door in self.doors:
                 t = (door-self.x)/u
-                mask = (t > 0) & (np.abs(self.y+t*v) >= .5)
+                mask = (t > 0) & (np.abs(self.y+t*v) >= self.half_opening)
                 ranges[mask] = np.minimum(t[mask], ranges[mask])
         a = angles-self.yaw
         xyz = np.column_stack((ranges*np.cos(a), ranges*np.sin(a), np.zeros(len(a))))
@@ -80,7 +85,7 @@ class Rooms(Room):
         assert abs(self.y) < 1.3
         for door in self.doors:
             if abs(self.x-door) < .4:
-                assert abs(self.y) < .25, self.pose
+                assert abs(self.y)+.25 < self.half_opening, self.pose
 
     def review_motion(self, pose):
         self.check()
@@ -130,9 +135,10 @@ def main():
     assert Path("/.dockerenv").exists() and {n for _, n in socket.if_nameindex()} == {"lo"}
     parser = argparse.ArgumentParser()
     parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
+    parser.add_argument("--narrow", action="store_true")
     args = parser.parse_args()
     rclpy.init(args=[])
-    room = Rooms(args.strategy)
+    room = Rooms(args.strategy, args.narrow)
     try:
         with launch_nav2(room) as nav:
             assert not room.node.count_publishers("/cmd_vel")

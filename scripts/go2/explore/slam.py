@@ -11,7 +11,7 @@ import sys
 import time
 
 from ..control.floor import floor_filter
-from ..control.guard import TURN_RADIUS_M, Obstructed, Pose, check_arc, check_range, cloud_ranges
+from ..control.guard import TURN_RADIUS_M, Obstructed, Pose, check_arc, check_pivot, check_range, cloud_ranges
 from ..control.state import timestamp
 from ..control.self_filter import LIDAR_X, LegFilter, SelfFilter, body_mask
 
@@ -22,6 +22,10 @@ SYNC_QUEUE = 20
 # could let a distant return hide the nearer side obstacle in the same beam.
 MIN_RANGE, MAX_RANGE = .22, 12.
 LASER = "go2_init_laser"
+
+
+class StaleMap(RuntimeError):
+    """A missing live update. A parked controller may wait for a fresh match."""
 
 
 def cover(grid, bounds):
@@ -364,11 +368,12 @@ class Slam:
                 if ranges is not None:
                     other = _beams(extra[:, 0], extra[:, 1], minimum=0)
                     ranges = list(map(min, ranges, other))
-        self._near.append((time.monotonic(), near))
+        received = time.monotonic()
+        self._near.append((received, near))
         if rays is not None:
             if ranges is None:
                 rays.fill(np.inf)  # Sparse scans cannot clear unknown map cells.
-            self._recent.append((time.monotonic(), pose, rays, nearby))
+            self._recent.append((received, pose, rays, nearby))
         if ranges is None:
             return
         scan = LaserScan()
@@ -520,7 +525,11 @@ class Slam:
         values = [row[action] for t, row in self._near if now-t <= .4]
         if len(values) < 2 or now-self._near[-1][0] > .25:
             raise RuntimeError("运动前缺少连续新鲜点云")
-        check_range({action: min(values)}, action)
+        if self.tracking and action.startswith("turn-"):
+            scans = ((p, hits) for t, p, _, hits in self._recent if now-t <= .4)
+            check_pivot({action: min(values)}, action, self._odom, scans)
+        else:
+            check_range({action: min(values)}, action)
 
     def check_motion_ready(self):
         if self._correction_fault and not self.tracking:
@@ -601,7 +610,7 @@ class Slam:
         for name, limit in (("同步点云和里程计", .8), ("map→odom", 1.), ("SLAM 匹配", 2.5), ("栅格", 2.)):
             if ((name not in self._seen and now - self._started > 8.)
                     or (name in self._seen and now - self._seen[name] > limit)):
-                raise RuntimeError("SLAM 数据缺失或超时：" + name)
+                raise StaleMap("SLAM 数据缺失或超时：" + name)
         if (self.grid is not None or now - self._started > 8.) and not self._client.service_is_ready():
             raise RuntimeError("SLAM 序列化服务不可用")
 

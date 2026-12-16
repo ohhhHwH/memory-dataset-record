@@ -29,6 +29,30 @@ def receipt(action="forward"):
 
 
 class InitMapTest(unittest.TestCase):
+    def test_explore_export_skips_validator_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(record_go2, "PROJECT", Path(tmp)):
+            session = Path(tmp) / "session_001"
+            session.mkdir()
+            target = Path(tmp) / "datasets" / "room" / session.name
+            for status, expected in (("PASS", 0), ("BLOCKED", 2)):
+                result = dict(status=status, map_id="room", step_limit=-1, steps=2, attempts=2,
+                              navigation="nav2", strategy="frontier_greedy", frontiers=0,
+                              goals_reached=int(not expected), reason="no_frontiers" if not expected else "unreachable")
+                (session / "meta.yaml").write_text(json.dumps(dict(session_id="a", init_map=result)))
+                with patch.object(record_go2.subprocess, "run", side_effect=lambda *a, **kw: target.mkdir(
+                        parents=True)) as run, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(record_go2._deliver_map(session, "room"), expected)
+                run.assert_called_once()
+                self.assertEqual(Path(run.call_args.args[0][1]).name, "assemble_dataset.py")
+                summary = json.loads((target / "result.json").read_text())
+                self.assertEqual(summary["status"], "BLOCKED" if expected else "RECORDED")
+                self.assertEqual(summary["commanded_legs"], 2)
+                self.assertIsNone(summary["steps"])
+                self.assertIsNone(summary["validation"])
+                self.assertFalse((target / "validation.json").exists())
+                (target / "result.json").unlink()
+                target.rmdir()
+
     def test_preflight_requires_sensor_health_but_does_not_prejudge_a_route(self):
         events = [dict(event="control_status", status="CHECK", height_m=.315, battery_pct=70, stopped=True),
                   dict(event="control_camera", frames=20),
@@ -79,7 +103,7 @@ class InitMapTest(unittest.TestCase):
 
     def test_invalid_options_rejected_before_ros(self):
         flags = ["record", "--init-map", "--map", "room", "--session-type", "exploration"]
-        invalid = [["--confirm-clear"], ["--explore-steps", "2"], ["--explore-steps", "-1"],
+        invalid = [["--confirm-clear"], ["--validate-dataset"], ["--explore-steps", "2"], ["--explore-steps", "-1"],
                    ["--explore-steps", "-1", "--confirm-clear"],
                    ["--explore-all", "--explore-steps", "0", "--confirm-clear"],
                    ["--explore-all", "--explore-steps", "3", "--confirm-clear"],
@@ -103,6 +127,7 @@ class InitMapTest(unittest.TestCase):
                 patch.object(record_go2, "_configure_session") as configure, self.assertRaises(StopIteration):
             record_go2.main()
         mapping = launch.Mapping(configure.call_args.args[0], "a", Path("."))
+        self.assertFalse(configure.call_args.args[0].validate_dataset)
         cmd = mapping.command
         self.assertEqual(cmd[cmd.index("--steps")+1], str(launch.EXPLORE_ALL))
         self.assertIn("--confirm-clear", cmd)

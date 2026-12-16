@@ -13,7 +13,7 @@ import time
 
 from .controller import explore
 from .launch import EVENTS, EXPLORE_ALL
-from .slam import Slam
+from .slam import Slam, StaleMap
 from ..control.session import EXPLORE_CANCEL
 
 
@@ -60,15 +60,23 @@ class Runtime:
         self.cancelled = False
         self.deadline = time.monotonic() + 80
         self.search = None
+        self.tracking_active = False
+        self.map_recoveries = 0
 
     def review_motion(self, planned_at=None):
         # Verify the latest sensor samples against the planning snapshot.
         start = time.monotonic()
+        revision = self.map_recoveries
         pose = planned_at or self.slam.pose
         while len(self.slam._near) < 2 or self.slam._near[-2][0] <= start:
             if time.monotonic()-start > .6:
+                if planned_at is not None and self.slam.tracking and not self.tracking_active:
+                    self._recover_map(StaleMap("规划后等待新点云"))
+                    return True
                 raise RuntimeError("规划后缺少两帧新点云")
             self.tick()
+            if revision != self.map_recoveries:
+                return True
         now = self.slam.pose
         if self.slam.tracking and self.slam._correction_fault:
             self.refresh()
@@ -85,20 +93,51 @@ class Runtime:
     def cancel(self, *_):
         self.cancelled = True
 
-    def check(self):
+    def _check_task(self):
         if self.stop_socket and select.select([self.stop_socket], [], [], 0)[0]:
             self.cancelled = True
         if self.cancelled or os.getppid() != self.args.parent:
             raise RuntimeError("录制器已退出或已请求取消")
         if time.monotonic() >= self.deadline:
             raise RuntimeError("探索超时")
-        self.slam.check()
+
+    def check(self):
+        self._check_task()
+        try:
+            self.slam.check()
+        except StaleMap as exc:
+            if (self.tracking_active or self.session is None or self.args.steps != EXPLORE_ALL
+                    or not self.args.confirm_clear):
+                raise
+            self._recover_map(exc)
         if self.session is not None and getattr(self.args, "steps", 0):
             self.slam.check_motion_ready()
 
-    def tick(self):
+    def _spin(self):
         import rclpy
         rclpy.spin_once(self.node, timeout_sec=.015)
+
+    def _recover_map(self, cause):
+        # No Move is allowed during recovery. Require new sensor evidence,
+        # an accepted match and its updated grid, not a cached retransmission.
+        print(f"GO2_SLAM_WAIT {cause}", flush=True)
+        since = self.node.get_clock().now().nanoseconds
+        deadline = time.monotonic() + 4.
+        while time.monotonic() < deadline:
+            self._check_task()
+            self._spin()
+            try:
+                self.slam.check()
+            except StaleMap:
+                continue
+            if self.slam.updated_since(since):
+                self.map_recoveries += 1
+                print("GO2_SLAM_RESUMED", self.map_recoveries, flush=True)
+                return
+        raise StaleMap(f"停车后未恢复建图，{cause}") from cause
+
+    def tick(self):
+        self._spin()
         self.check()
         if self.slam.pose is not None and self.slam.grid is not None:
             self.outputs.publish(self.slam)
@@ -133,7 +172,7 @@ class Runtime:
         self.check()
         self.slam.save(self.session / "map/map")
         self.outputs.publish(self.slam)
-        self.emit("map_saved", generation=self.args.generation,
+        self.emit("map_saved", generation=self.args.generation, map_recoveries=self.map_recoveries,
                   mid360_points=self.slam.mid360.samples if self.slam.mid360 else 0,
                   unconfirmed_map_hits=self.slam.unconfirmed_map_hits,
                   body_returns=self.slam.self_filter.body_count,

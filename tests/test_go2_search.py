@@ -1,5 +1,6 @@
 """Cross-check the Robonix policy, live observations and motion evidence."""
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 import json
 import math
@@ -10,19 +11,19 @@ import time
 from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.go2.control.guard import Pose, check_arc, Obstructed
 from scripts.go2.control.self_filter import LegFilter
 from scripts.go2.explore.fusion import Mid360, calibration, merge_clearance
-from scripts.go2.explore.mission import goal_budget
+from scripts.go2.explore.mission import _plan, goal_budget
 from scripts.go2.explore.nav2 import Navigator
 from scripts.go2.explore.slam import BEAMS, Slam, cover, _deskew
 
 if find_spec("numpy"):
     import numpy as np
     from scripts.go2.explore.planner import sweep_clear
-    from scripts.go2.explore.search import Search
+    from scripts.go2.explore.search import Search, XY_GOAL_TOLERANCE_M
     from scripts.go2.explore.vendor.frontier import GridView
 
 
@@ -39,6 +40,55 @@ class Policy(unittest.TestCase):
         self.data[:, 120:] = -1
         self.map = GridView(self.data, .05, -2., -3., 280, 120)
         self.pose = (0., 0., 0.)
+
+    def test_prefer_translation_to_turning_inside_nav2_arrival_radius(self):
+        import yaml
+        from scripts.go2.explore import nav2
+        params = yaml.safe_load(Path(nav2.__file__).with_suffix(".yaml").read_text())
+        arrival = params["__NS__"]["controller_server"]["ros__parameters"]["arrival"]
+        self.assertEqual(XY_GOAL_TOLERANCE_M, arrival["xy_goal_tolerance"])
+        self.data[:, :31] = -1
+        search = Search()
+        choice = search.choose(self.map, self.pose)
+        view = search._observe(self.map, self.pose, None)
+        original = search._next_step(view).target
+        self.assertLess(math.dist(view.pose, original.drive_to), XY_GOAL_TOLERANCE_M)
+        self.assertGreater(choice["goal"][0], 3.)
+        self.assertEqual(search.failed + search.reached + search.close_visits, [])
+        self.data[:, 120:] = 0
+        self.assertEqual(search.choose(self.map, self.pose)["goal"], list(original.drive_to))
+
+    def test_path_probe_skips_an_unroutable_frontier_without_spending_a_drive_attempt(self):
+        self.data[:, :12] = -1
+        search = Search()
+        rt = NS(search=search, slam=NS(grid=grid(self.data), pose=self.pose))
+        first = search.choose(self.map, self.pose)
+        nav = Mock()
+        nav.tick.side_effect = lambda: time.sleep(.001)
+        nav.fresh_costmap.return_value = None
+        nav.path_length.side_effect = [math.inf, 4.1]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            chosen, _ = _plan(rt, nav, pool)
+        self.assertEqual(chosen["selection_strategy"], "mrtsp")
+        self.assertEqual(chosen["deferred_paths"], 1)
+        self.assertEqual(chosen["path_m"], 4.1)
+        self.assertNotEqual(first["goal"], chosen["goal"])
+        self.assertEqual(search.failed + search.reached + search.close_visits, [])
+        self.assertEqual(search.choose(self.map, self.pose), first)
+        nav.navigate.assert_not_called()
+
+    def test_probe_alone_cannot_block_the_only_frontier(self):
+        search = Search()
+        rt = NS(search=search, slam=NS(grid=grid(self.data), pose=self.pose))
+        first = search.choose(self.map, self.pose)
+        nav = Mock()
+        nav.tick.side_effect = lambda: time.sleep(.001)
+        nav.fresh_costmap.return_value = None
+        nav.path_length.return_value = math.inf
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            chosen, _ = _plan(rt, nav, pool)
+        self.assertEqual(chosen["goal"], first["goal"])
+        self.assertFalse(search.failed)
 
     def test_both_strategies_global_then_second_look(self):
         self.data[:, 120:210] = 0
@@ -89,7 +139,7 @@ class Policy(unittest.TestCase):
 
     def test_progress_and_sweep_recovery(self):
         search = Search()
-        with patch("scripts.go2.explore.search.strategies.pick", return_value=None):
+        with patch("scripts.go2.explore.vendor.strategies.pick", return_value=None):
             self.assertEqual(search.choose(self.map, self.pose)["reason"], "sweep")
             search.empty_sweeps = 2
             self.assertEqual(search.choose(self.map, self.pose)["reason"], "scan_exhausted")

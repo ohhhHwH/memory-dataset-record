@@ -10,10 +10,11 @@ import subprocess
 import time
 
 from .camera import FrontCamera
-from .guard import TURN_DRIFT_M, check_range, tracking_action
+from .guard import Obstructed, TURN_DRIFT_M, check_range, tracking_action
 from .session import Session, WORKER, worker_env
 from .state import Monitor
 from ..drive import onboard_interface
+from ..explore.slam import StaleMap
 from ..motion import check_idle, inspect_graph
 
 
@@ -64,6 +65,10 @@ class TrackingDriver:
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
                     s.spin()
+                except StaleMap:
+                    # STOP is pending. The next navigation check requires a
+                    # fresh match after the worker and odometry confirm rest.
+                    continue
                 except Exception as exc:
                     # Finish collecting the stop receipt even on cancellation.
                     fault = fault or exc
@@ -80,6 +85,8 @@ class TrackingDriver:
         while time.monotonic() < deadline and not s.m.stopped():
             try:
                 s.spin()
+            except StaleMap:
+                continue
             except Exception as exc:
                 fault = fault or exc
         if b"STOPPED" not in out.splitlines() or not s.m.stopped():
@@ -107,8 +114,10 @@ class TrackingDriver:
             try:
                 writers = s.prepare(channel, proc, None, s.baseline)
                 stream = TrackingStream(self.rt, s, channel, writers)
+                self.rt.tracking_active = True
                 yield stream
             finally:
+                self.rt.tracking_active = True
                 with suppress(OSError):
                     channel.send(b"STOP")
                 channel.close()
@@ -116,6 +125,7 @@ class TrackingDriver:
                     self._finish_stop(proc)
                 finally:
                     m.worker_active = False
+                    self.rt.tracking_active = False
             # A lost RPC, unobserved Move, or another controller's stop cannot
             # be downgraded to a retryable navigation failure.
             m.validate()
@@ -141,10 +151,13 @@ class TrackingStream:
         self.since = self.last = time.monotonic()
         self.v = self.w = self.travel = self.rotation = 0.
         self.peak_v = self.peak_w = self.peak_distance = self.peak_yaw = 0.
+        self.drive_origin = self.initial
+        self.drive_request = 0.
 
     def check_progress(self, pose, now):
         """Compare short-window odometry with the previous commands, including curves."""
-        self.travel += self.v * (now-self.last)
+        requested = self.v * (now-self.last)
+        self.travel += requested
         self.rotation += self.w * (now-self.last)
         self.last = now
         x, y, yaw = self.initial.delta(pose)
@@ -158,6 +171,16 @@ class TrackingStream:
         if now-self.since >= .6:
             self.origin, self.since = pose, now
             self.travel = self.rotation = 0.
+        # A steady low command can leave SportClient at rest. The short
+        # drift window above resets before it can detect that failure.
+        # Look for actual forward progress over a separate drive interval.
+        # Return control to Explore instead of scaling Nav2's velocity up.
+        self.drive_request += requested
+        forward, _, _ = self.drive_origin.delta(pose)
+        if not self.v or forward >= .02 or (self.drive_request >= .10 and forward >= .01):
+            self.drive_origin, self.drive_request = pose, 0.
+        elif self.drive_request >= .10:
+            raise Obstructed(f"持续前进指令未起步，期望 {self.drive_request:.3f} m，实测 {forward:.3f} m")
 
     def send(self, v, w):
         m = self.s.m
@@ -174,7 +197,10 @@ class TrackingStream:
             if m.stop_count != self.stops:
                 raise RuntimeError("缺少中途停车反馈")
             action = tracking_action(v, w)
-            check_range(m.ranges(), action)
+            if v:
+                check_range(m.ranges(), action)
+            else:
+                m.ranges(pivot=action)
             m.check_arc(v, w)
             self.rt.slam.check_clearance(action)
             self.rt.slam.check_sweep(v, w)

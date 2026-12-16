@@ -12,5 +12,5 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
        export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
        python3 -Bu go2_init_map_e2e.py
        python3 -Bu go2_nav2_e2e.py
-       python3 -Bu go2_rooms_e2e.py
+       python3 -Bu go2_rooms_e2e.py --narrow
        python3 -Bu go2_rooms_e2e.py --strategy mrtsp'

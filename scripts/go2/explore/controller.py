@@ -11,7 +11,8 @@ from ..record_control import DRIVER
 from .launch import BLOCK_REASONS, EXPLORE_ALL
 
 
-def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=False, failed=(), search=None, costmap=None):
+def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=False, failed=(),
+             search=None, costmap=None, deferred=()):
     import numpy as np
     from .planner import plan
 
@@ -24,7 +25,7 @@ def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=F
     array = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
     return plan(array, info.resolution, (p.x, p.y), slam.pose, visited=visited,
                 rescan=rescan, confirmed_origin=confirmed_origin, navigation=navigation, failed=failed,
-                search=search, costmap=costmap)
+                search=search, costmap=costmap, deferred=deferred)
 
 
 def step_command(choice, log: Path):

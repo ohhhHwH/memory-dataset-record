@@ -80,7 +80,8 @@ def add_options(parser):
                        help="续建时机器人在旧图内的位置和朝向，米和弧度，默认从旧图首节点开始")
     mode = group.add_mutually_exclusive_group()
     mode.add_argument("--explore-steps", type=int, help="最多执行几段短动作，默认 0，仅观察")
-    mode.add_argument("--explore-all", action="store_true", help="用 Nav2 跟踪前沿目标并导出核验。未加 --confirm-clear 时只做起点规划")
+    mode.add_argument("--explore-all", action="store_true", help="用 Nav2 跟踪前沿目标并录制导出。未加 --confirm-clear 时只做起点规划")
+    group.add_argument("--validate-dataset", action="store_true", help="全程探索导出后另行校验数据集，默认跳过")
     group.add_argument("--explore-strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy",
                        help="全程选点策略，默认使用 Robonix 贪心前沿")
     group.add_argument("--explore-timeout", type=int, help="探索总秒数，全程默认 0 表示不限时，短测默认 90")
@@ -88,6 +89,8 @@ def add_options(parser):
 
 
 def check_options(args):
+    if getattr(args, "validate_dataset", False) and not args.explore_all:
+        raise ValueError("--validate-dataset 需要 --explore-all")
     if getattr(args, "mid360_extrinsics", None):
         if not args.init_map or args.no_mid360:
             raise ValueError("融合 MID-360 需要 --init-map 并启用 MID-360")

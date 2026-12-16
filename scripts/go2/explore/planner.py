@@ -8,11 +8,9 @@ import math
 
 import numpy as np
 
-from ..control.guard import TURN_DRIFT_M, TURN_RADIUS_M
+from ..control.guard import HALF_LENGTH, HALF_WIDTH, MARGIN, TURN_DRIFT_M, TURN_RADIUS_M, pivot_gap
 from .vendor.frontier import GridView, anchor_cell, cluster_frontiers, find_frontier_cells
 
-# Same footprint and padding as the onboard turn guard.
-HALF_LENGTH, HALF_WIDTH, MARGIN = .40, .25, .05
 # Only for the bounded short-step diagnostic. Full exploration uses Search.
 MAX_ENTRY_M = 1.2
 
@@ -114,22 +112,6 @@ def _goal(anchor, free, costs, res):
     return None
 
 
-def _sweep_gap(x, y, direction, cell_pad):
-    """Lower bound on distance to the swept padded body throughout one pivot.
-
-    Cover the whole yaw excursion allowed by the SDK supervisor, including
-    reverse drift. The arc-length term encloses motion between samples.
-    """
-    length, width = HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN
-    angles, stride = np.linspace(-.045, .35, 41, retstep=True)
-    gap = np.full_like(x, np.inf, dtype=float)
-    for angle in direction*angles:
-        c, s = math.cos(angle), math.sin(angle)
-        u, v = np.abs(c*x+s*y)-length, np.abs(c*y-s*x)-width
-        gap = np.minimum(gap, np.hypot(np.maximum(0., u), np.maximum(0., v)))
-    return gap - (cell_pad + TURN_DRIFT_M + .5*stride*math.hypot(length, width))
-
-
 def _pivot(grid, free, along, across, res, pose, groups, result, confirmed_origin, dx, dy):
     """One small, stationary observation turn. Never use it to translate.
 
@@ -151,7 +133,7 @@ def _pivot(grid, free, along, across, res, pose, groups, result, confirmed_origi
     blocked = occupied | unknown
     candidates = []
     for direction, action in ((1, "turn-left"), (-1, "turn-right")):
-        gap = _sweep_gap(x[blocked], y[blocked], direction, pad)
+        gap = pivot_gap(x[blocked], y[blocked], direction, pad)
         if np.any(gap <= 0):
             continue
         targets = []
@@ -258,7 +240,7 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
 
 def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
          pose: tuple[float, float, float], *, visited=(), rescan=False, confirmed_origin=None,
-         navigation=False, failed=(), search=None, costmap=None, strategy="frontier_greedy") -> dict:
+         navigation=False, failed=(), search=None, costmap=None, strategy="frontier_greedy", deferred=()) -> dict:
     """Choose a navigation goal or bounded short action, in meters and radians.
 
     A missing action is a stop condition, never a claim of complete coverage.
@@ -285,7 +267,7 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
             search = Search(strategy)
             search.reached.extend(visited)
             search.failed.extend(failed)
-        return search.choose(GridView(grid, res, ox, oy, w, h), (px, py, yaw), costmap)
+        return search.choose(GridView(grid, res, ox, oy, w, h), (px, py, yaw), costmap, deferred=deferred)
 
     def cell(point):
         return math.floor(point[0]/res), math.floor(point[1]/res)

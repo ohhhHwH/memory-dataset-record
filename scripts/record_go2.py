@@ -315,43 +315,51 @@ def _configure_session(args) -> None:
         args.map_ref = {"map_id": args.map_id} if args.map_id else None
 
 
-def _deliver_map(session: Path, map_id: str) -> int:
+def _deliver_map(session: Path, map_id: str, *, validate=False) -> int:
     """Export this exact session after all sensor and SDK resources have closed."""
     destination = PROJECT / "datasets" / map_id / session.name
     if destination.exists() or destination.is_symlink():
         raise RuntimeError(f"拒绝覆盖已有数据集: {destination}")
     subprocess.run([sys.executable, str(PROJECT / "scripts/assemble_dataset.py"),
                     "--bag-dir", str(session), "--output", str(destination)], check=True)
-    check = subprocess.run([sys.executable, str(PROJECT / "scripts/validate_go2_dataset.py"),
-                            str(destination), "--decode-media"], text=True, stdout=subprocess.PIPE)
-    report = json.loads(check.stdout)
-    (destination / "validation.json").write_text(check.stdout, encoding="utf-8")
-    if check.returncode or not report["ok"]:
-        raise RuntimeError(f"数据集校验失败: {report.get('error')}")
+    if validate:
+        check = subprocess.run([sys.executable, str(PROJECT / "scripts/validate_go2_dataset.py"),
+                                str(destination), "--decode-media"], text=True, stdout=subprocess.PIPE)
+        report = json.loads(check.stdout)
+        (destination / "validation.json").write_text(check.stdout, encoding="utf-8")
+        if check.returncode or not report["ok"]:
+            raise RuntimeError(f"数据集校验失败: {report.get('error')}")
+    else:
+        report = yaml.safe_load((session / "meta.yaml").read_text(encoding="utf-8"))
     result = report["init_map"]
     if result["map_id"] != map_id or result["step_limit"] != exploration.EXPLORE_ALL:
         raise RuntimeError("本次导出与完整探索任务不符")
     complete = result["status"] == "PASS" and result["steps"] > 0 and result["reason"] in ("visited", "no_frontiers")
-    summary = dict(status="PASS" if complete else "BLOCKED", reason=result["reason"],
-                   map_id=map_id, session_id=report["session_id"], steps=result["steps"],
+    summary = dict(status=("PASS" if validate else "RECORDED") if complete else "BLOCKED",
+                   reason=result["reason"], map_id=map_id, session_id=report["session_id"],
+                   steps=result["steps"] if validate else None, commanded_legs=result["steps"],
                    frontiers=result["frontiers"], dataset=str(destination),
                    raw=str(session), map=str(destination / "map/occupancy.yaml"),
-                   validation=str(destination / "validation.json"))
+                   dataset_validation="passed" if validate else "deferred",
+                   validation=str(destination / "validation.json") if validate else None)
     if result.get("navigation") == "nav2":
+        summary.update({k: result[k] for k in ("navigation", "strategy", "attempts", "goals_reached")})
+    if validate and result.get("navigation") == "nav2":
         evidence = report["navigation_summary"]
         complete = complete and evidence["complete"] and report["planar_motion_detected"]
         summary.update(status="PASS" if complete else "BLOCKED",
                        commanded_legs=evidence["commanded_legs"], steps=evidence["translation_legs"],
                        verified_frontiers=evidence["verified_frontiers"],
                        max_planar_displacement_m=report["max_planar_displacement_m"])
-        summary.update({k: result[k] for k in ("navigation", "strategy", "attempts", "goals_reached")})
     (destination / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                              encoding="utf-8")
     print("GO2_RESULT " + json.dumps(summary, ensure_ascii=False))
     if not complete:
-        progress = (f"尝试 {summary['attempts']} 次，发出运动指令 {summary['commanded_legs']} 段，"
-                    f"里程计确认平移 {summary['steps']} 段，到达前沿 {summary['goals_reached']} 个"
-                    if result.get("navigation") == "nav2" else f"完成 {result['steps']} 段动作")
+        progress = f"发出运动指令 {summary['commanded_legs']} 段"
+        if result.get("navigation") == "nav2":
+            progress += f"，尝试 {summary['attempts']} 次，到达前沿 {summary['goals_reached']} 个"
+            if validate:
+                progress += f"，里程计确认平移 {summary['steps']} 段"
         print(f"探索未完成，{progress}。仅导出局部地图和录制数据。原因 {result['reason']}", file=sys.stderr)
         return 2
     return 0
@@ -449,7 +457,7 @@ def main() -> int:
             _copy_memory(session)
 
         if args.explore_all:
-            return _deliver_map(session, args.map_id)
+            return _deliver_map(session, args.map_id, validate=args.validate_dataset)
         if args.no_scene_snapshot:
             print(f"录制完成: {session}")
             return 0

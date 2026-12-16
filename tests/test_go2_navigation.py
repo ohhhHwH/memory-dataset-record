@@ -21,6 +21,45 @@ def twist(v, w, lateral=0.):
 
 
 class Bridge(unittest.TestCase):
+    def test_stale_slam_waits_only_when_disarmed_and_requires_new_grid(self):
+        from scripts.go2.explore.worker import Runtime
+        from scripts.go2.explore.slam import StaleMap
+        import os
+        rt = Runtime(NS(parent=os.getppid(), steps=-1, confirm_clear=True), Mock(), Mock(), Mock())
+        rt.session = "recording"
+        rt._spin = Mock()
+        rt.tracking_active = True
+        rt.slam.check.side_effect = StaleMap("lost")
+        with self.assertRaises(StaleMap):
+            rt.check()
+        rt._spin.assert_not_called()
+        rt.tracking_active = False
+        rt.slam.check.side_effect = [StaleMap("lost"), StaleMap("lost"), None, None]
+        rt.slam.updated_since.side_effect = [False, True]
+        rt.check()
+        self.assertEqual(rt.map_recoveries, 1)
+        self.assertEqual(rt._spin.call_count, 3)
+        rt.slam.check_motion_ready.assert_called_once()
+        rt.slam.check.side_effect = RuntimeError("SLAM 已退出")
+        with self.assertRaisesRegex(RuntimeError, "SLAM 已退出"):
+            rt.check()
+        self.assertEqual(rt._spin.call_count, 3)
+
+    def test_stationary_recovery_does_not_ignore_cancel_or_permanent_loss(self):
+        from scripts.go2.explore.worker import Runtime
+        from scripts.go2.explore.slam import StaleMap
+        import os
+        rt = Runtime(NS(parent=os.getppid(), steps=-1, confirm_clear=True), Mock(), Mock(), Mock())
+        rt.session, rt._spin = "recording", Mock()
+        rt.slam.check.side_effect = StaleMap("lost")
+        with patch("scripts.go2.explore.worker.time.monotonic", side_effect=[0., 0., 4.1]), \
+                self.assertRaisesRegex(StaleMap, "未恢复"):
+            rt.check()
+        rt._spin.side_effect = rt.cancel
+        with self.assertRaisesRegex(RuntimeError, "取消"):
+            rt.check()
+        self.assertEqual(rt.map_recoveries, 0)
+
     def test_sdk_shutdown_keeps_sensor_executor_running_and_checks_stop(self):
         for receipt, cancelled in ((b"STOPPED\n", False), (b"", False), (b"STOPPED\n", True)):
             with self.subTest(receipt=receipt, cancelled=cancelled):
@@ -92,6 +131,15 @@ class Bridge(unittest.TestCase):
         self.assertTrue(rt.review_motion(slam.pose))
         rt.refresh.assert_called_once()
 
+    def test_planning_scan_gap_discards_goal_and_waits_instead_of_aborting(self):
+        from scripts.go2.explore.worker import Runtime
+        slam = NS(pose=(0., 0., 0.), _near=[], tracking=True)
+        rt = Runtime(None, None, slam, None)
+        rt._recover_map = Mock()
+        with patch("scripts.go2.explore.worker.time.monotonic", side_effect=[0., .65]):
+            self.assertTrue(rt.review_motion(slam.pose))
+        rt._recover_map.assert_called_once()
+
     def test_preserves_curvature_and_refuses_unsafe_velocity(self):
         self.assertEqual(nav2.velocity(twist(.10, -.5)), (.05, -.25))
         for command in (twist(-.01, 0.), twist(.13, 0.), twist(.1, math.nan),
@@ -150,6 +198,54 @@ class Bridge(unittest.TestCase):
             stream.w = .20
             with self.assertRaises(RuntimeError):
                 stream.check_progress(pose, stream.last+.45)
+
+    def test_sustained_low_command_with_no_translation_returns_to_planner(self):
+        session = Mock()
+        session.m.pose = Pose(0., 0., 0., 0., 0.)
+        stream = TrackingStream(None, session, None, None)
+        stream.v, stream.w = .07, -.111
+        with self.assertRaisesRegex(Obstructed, "未起步"):
+            for _ in range(60):
+                stream.check_progress(Pose(.00025, 0., 0., 0., 0.), stream.last+.05)
+        stream = TrackingStream(None, session, None, None)
+        stream.v = .07
+        for i in range(100):
+            stream.check_progress(Pose(.002*i, 0., 0., .04, 0.), stream.last+.05)
+        stream = TrackingStream(None, session, None, None)
+        stream.v = .10
+        with self.assertRaisesRegex(Obstructed, "未起步"):
+            for _ in range(50):
+                stream.check_progress(Pose(.014, 0., 0., 0., 0.), stream.last+.05)
+
+    @unittest.skipUnless(find_spec("numpy"), "requires numpy")
+    def test_turn_direction_and_reprojection_on_both_live_guards(self):
+        import time
+        from scripts.go2.control.state import Monitor
+        from scripts.go2.explore.slam import Slam
+        rear = (-.16641384, -.3721634)  # field session 005, right rear
+        origin = Pose(0., 0., 0., 0., 0.)
+        distance = math.hypot(*rear)
+        ranges = {"turn-right": distance, "turn-left": distance}
+        m = Monitor.__new__(Monitor)
+        slam = Slam(None, "/go2_init_turn", tracking=True)
+        for points, pose, right_clear in (
+                ([rear], origin, True),
+                ([rear, (.36, .3)], origin, False),
+                ([rear], Pose(0., -.05, 0., 0., 0.), False),
+                ([], origin, False)):
+            t = time.monotonic()
+            m.pose = slam._odom = pose
+            m.clouds = [(t, ranges, origin, points)]*2
+            slam._near = [(t, ranges)]*2
+            slam._recent = [(t, origin, None, points)]*2
+            for guard in (lambda a: m.ranges(pivot=a), slam.check_clearance):
+                with self.assertRaises(Obstructed):
+                    guard("turn-left")
+                if right_clear:
+                    guard("turn-right")
+                else:
+                    with self.assertRaises(Obstructed):
+                        guard("turn-right")
 
 
 @unittest.skipUnless(find_spec("numpy"), "requires numpy")
@@ -230,9 +326,9 @@ class Mission(unittest.TestCase):
         self.rt.emit = self.emit
         self.rt.save.side_effect = lambda: self.emit("map_saved", generation=2)
         self.driver, self.nav = Mock(), Mock()
-        self.rt.search = NS(strategy="frontier_greedy", reached=[], failed=[], empty_sweeps=0)
-        self.rt.search.record = lambda choice, ok: (self.rt.search.reached if ok else
-                                                   self.rt.search.failed).append(choice["frontier"])
+        self.nav.path_length.return_value = None
+        from scripts.go2.explore.vendor.controller import ExploreController
+        self.rt.search = ExploreController(strategy="frontier_greedy", robot_radius_m=.30, mrtsp={})
         self.rt.review_motion.return_value = False
         self.nav.navigate.side_effect = self.navigate
         self.stop_ack = True
@@ -303,8 +399,6 @@ class Mission(unittest.TestCase):
         self.rt.save.assert_not_called()
 
     def test_four_quarters_replan_and_verify_angular_motion_in_bag(self):
-        search = self.rt.search
-        search.record = lambda choice, ok: None
         sweep = dict(action="navigate", reason="sweep", goal=[0., 0.], goal_yaw=math.pi/2,
                      frontier=None, area_m2=10., frontiers=1)
         done = dict(action=None, reason="scan_exhausted", area_m2=10., frontiers=1)

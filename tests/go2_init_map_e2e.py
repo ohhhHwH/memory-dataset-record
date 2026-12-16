@@ -86,11 +86,21 @@ class RoomSensors(Sensors):
         with log.open("w") as out, subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT,
                                                     stdin=subprocess.DEVNULL) as proc:
             deadline = time.monotonic() + (130 if self.simulated else 50)
+            gap_started = None
             try:
                 while proc.poll() is None:
                     if time.monotonic() > deadline:
                         raise TimeoutError(log.read_text()[-2000:])
                     rclpy.spin_once(self, timeout_sec=.02)
+                    if self.simulated:
+                        # Lose body scans at standstill for longer than the
+                        # 0.8 s freshness limit. Motion requires a new match.
+                        if gap_started is None and '"event": "exploration_started"' in log.read_text():
+                            gap_started = time.monotonic()
+                        if gap_started is not None:
+                            self.cut = time.monotonic() - gap_started < 1.25
+                            if self.cut:
+                                assert not Path("simulation-velocity.json").exists()
                     if self.walk_start is None and "GO2_CAPTURE_STARTED" in log.read_text():
                         self.walk_start = time.monotonic()
                         if case == "lost-cloud":
@@ -127,7 +137,7 @@ def full_simulation(node):
         tracking.write_bytes(driver.read_bytes())
         with drive.open("a") as stream:
             stream.write("\ndef onboard_interface(): return 'lo'\n")
-        log = node.run_map("synthetic-full", "--explore-all", "--confirm-clear")
+        log = node.run_map("synthetic-full", "--explore-all", "--confirm-clear", "--validate-dataset")
     finally:
         drive.write_bytes(original_drive)
         tracking.write_bytes(original_tracking)
@@ -151,6 +161,9 @@ def full_simulation(node):
     with (output/"odometry.csv").open() as stream:
         xs = [float(r["x"]) for r in csv.DictReader(stream)]
     log = list(map(json.loads, (output/"recording_events.jsonl").read_text().splitlines()))
+    started, = [e for e in log if e["event"] == "exploration_started"]
+    saved, = [e for e in log if e["event"] == "map_saved"]
+    assert started["controller"] == "standalone_explore" and saved["map_recoveries"] >= 1
     step, = [e for e in log if e["event"] == "navigation_leg"]
     assert step["fixture"] == "synthetic-room" and step["outcome"] == "reached" and step["commands"] > 25
     assert abs(xs[-1]-xs[0]-step["delta_xy_m_yaw_rad"][0]) < .01
@@ -266,7 +279,7 @@ def main():
             assert meta["recording_status"] == "incomplete" and not meta.get("map_snapshot")
         room_node.run_map("probe", "--probe")
         assert not Path("raw/session_004").exists()
-        log = room_node.run_map("one-command", "--explore-all")
+        log = room_node.run_map("one-command", "--explore-all", "--validate-dataset")
         assert "GO2_RESULT" in log and not list(Path("raw/session_004").glob("explore_step_*"))
         output = Path("datasets/small-room/session_004")
         report = json.loads((output/"validation.json").read_text())

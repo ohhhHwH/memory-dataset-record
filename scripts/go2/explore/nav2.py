@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from ..control.guard import Obstructed
+from .slam import StaleMap
 
 SERVERS = (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server"),
            ("nav2_bt_navigator", "bt_navigator"), ("nav2_lifecycle_manager", "lifecycle_manager"))
@@ -15,11 +16,11 @@ SERVERS = (("nav2_planner", "planner_server"), ("nav2_controller", "controller_s
 
 def preload_types():
     """Load native ROS types before the SLAM executor starts timing sensor pairs."""
-    from nav2_msgs.action import NavigateToPose
+    from nav2_msgs.action import ComputePathToPose, NavigateToPose
     from rclpy.type_support import check_for_type_support
     from std_srvs.srv import Trigger
 
-    for interface in (NavigateToPose, Trigger):
+    for interface in (ComputePathToPose, NavigateToPose, Trigger):
         check_for_type_support(interface)
 
 
@@ -87,7 +88,7 @@ def launch_nav2(runtime):
     from ament_index_python.packages import get_package_prefix
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import OccupancyGrid
-    from nav2_msgs.action import NavigateToPose
+    from nav2_msgs.action import ComputePathToPose, NavigateToPose
     from rclpy.action import ActionClient
     from std_srvs.srv import Trigger
 
@@ -114,6 +115,8 @@ def launch_nav2(runtime):
         client = ActionClient(node, NavigateToPose, ns + "/navigate_to_pose")
         stack.callback(client.destroy)
         nav = Navigator(runtime, client, processes, topic)
+        nav.planner = ActionClient(node, ComputePathToPose, ns + "/compute_path_to_pose")
+        stack.callback(nav.planner.destroy)
         sub = node.create_subscription(Twist, topic, nav.receive, 1)
         stack.callback(node.destroy_subscription, sub)
         costs = node.create_subscription(OccupancyGrid, ns + "/global_costmap/costmap",
@@ -138,6 +141,44 @@ class Navigator:
         self.pending = self.publisher = None
         self.enabled = False
         self.costmap = None
+        self.planner = None
+
+    def path_length(self, goal):
+        """Probe the same NavFn planner without arming SDK2 or publishing Twist.
+
+        An aborted plan defers this candidate for this selection only. If
+        discovery is incomplete, let NavigateToPose plan the goal as usual.
+        """
+        if self.planner is None or not self.planner.server_is_ready():
+            return None
+        from action_msgs.msg import GoalStatus
+        from nav2_msgs.action import ComputePathToPose
+
+        req = ComputePathToPose.Goal()
+        req.planner_id = "GridBased"
+        req.goal.header.frame_id = "map"
+        req.goal.header.stamp = self.rt.node.get_clock().now().to_msg()
+        p, q = req.goal.pose.position, req.goal.pose.orientation
+        p.x, p.y = goal[:2]
+        q.z, q.w = math.sin(goal[2]/2), math.cos(goal[2]/2)
+        handle = self.wait(self.planner.send_goal_async(req), 3., optional=True)
+        if handle is None or not handle.accepted:
+            return None
+        result = handle.get_result_async()
+        try:
+            response = self.wait(result, 3., optional=True)
+        finally:
+            if not result.done():
+                handle.cancel_goal_async()
+        if response is None:
+            return None
+        if response.status == GoalStatus.STATUS_ABORTED:
+            return math.inf
+        if response.status != GoalStatus.STATUS_SUCCEEDED:
+            return None
+        poses = response.result.path.poses
+        points = [(v.pose.position.x, v.pose.position.y) for v in poses]
+        return sum(math.dist(a, b) for a, b in zip(points, points[1:])) if points else math.inf
 
     def receive_costmap(self, grid):
         info = grid.info
@@ -180,10 +221,12 @@ class Navigator:
         if any(p.poll() is not None for p in self.processes):
             raise RuntimeError("Nav2 节点已退出")
 
-    def wait(self, future, seconds):
+    def wait(self, future, seconds, *, optional=False):
         deadline = time.monotonic() + seconds
         while not future.done():
             if time.monotonic() >= deadline:
+                if optional:
+                    return None
                 raise RuntimeError("Nav2 未按时确认请求")
             self.tick()
         return future.result()
@@ -244,16 +287,25 @@ class Navigator:
         p.x, p.y = goal[:2]
         q.z, q.w = math.sin(goal[2]/2), math.cos(goal[2]/2)
         result = None
+        revision = getattr(self.rt, "map_recoveries", 0)
         try:
             with driver.stream() as stream:
                 if not self.client.server_is_ready() or self.publisher_id() != self.publisher:
                     raise RuntimeError("导航服务或控制发布者变化")
-                req.pose.header.stamp = self.rt.node.get_clock().now().to_msg()
-                handle = self.wait(self.client.send_goal_async(req), 1.)
-                if not handle.accepted:
-                    raise RuntimeError("Nav2 拒绝接收目标")
-                result = handle.get_result_async()
-                outcome, detail = self._follow(stream, result, time.monotonic()+timeout, goal)
+                if revision != getattr(self.rt, "map_recoveries", 0):
+                    outcome, detail = "relocalized", "准备期间恢复建图，重新选点"
+                else:
+                    req.pose.header.stamp = self.rt.node.get_clock().now().to_msg()
+                    handle = self.wait(self.client.send_goal_async(req), 1.)
+                    if not handle.accepted:
+                        raise RuntimeError("Nav2 拒绝接收目标")
+                    result = handle.get_result_async()
+                    try:
+                        outcome, detail = self._follow(stream, result, time.monotonic()+timeout, goal)
+                    except StaleMap as exc:
+                        # Exit the stream first to obtain a verified SDK stop.
+                        # Cancel Nav2 before choosing from a newly matched map.
+                        outcome, detail = "relocalized", str(exc)
         finally:
             if result is not None and not result.done():
                 self.wait(handle.cancel_goal_async(), 2.)

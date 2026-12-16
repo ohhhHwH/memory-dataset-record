@@ -35,12 +35,13 @@ __NS__:
         desired_linear_vel: 0.10
         lookahead_dist: 0.45
         use_velocity_scaled_lookahead_dist: false
-        min_approach_linear_velocity: 0.04
-        # At 0.07 m/s the field unit stayed still for several seconds.
-        # Start final deceleration just outside the 0.12 m arrival radius.
+        # Use the same moving speed range on curves, at doors and on final
+        # approach. The field unit stayed still at 0.07 m/s. Apply this in
+        # RPP so its collision projection sees the velocity sent to SDK2.
+        min_approach_linear_velocity: 0.09
         approach_velocity_scaling_dist: 0.15
         use_regulated_linear_velocity_scaling: true
-        regulated_linear_scaling_min_speed: 0.04
+        regulated_linear_scaling_min_speed: 0.09
         use_cost_regulated_linear_velocity_scaling: true
         inflation_cost_scaling_factor: 3.0
         cost_scaling_dist: 0.6

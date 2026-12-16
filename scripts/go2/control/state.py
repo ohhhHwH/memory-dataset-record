@@ -5,7 +5,7 @@ import time
 
 from .floor import floor_filter
 from .self_filter import LegFilter, SelfFilter
-from .guard import Pose, check_arc, check_health, check_range, cloud_ranges, remote_active
+from .guard import Pose, check_arc, check_health, check_pivot, check_range, cloud_ranges, remote_active
 
 
 def timestamp(stamp):
@@ -30,7 +30,6 @@ class Monitor:
         self.legs = LegFilter()
         self.self_filter = SelfFilter(self.legs) if not stop_only else None
         self.clouds = []
-        self.nearby = []
         self.idle_since = None
         self.stop_only = stop_only
         self.operator_clear = operator_clear
@@ -150,22 +149,25 @@ class Monitor:
             if self.floor:
                 excluded.update(self.floor.classify(msg))
             nearby = []
-            self.clouds.append((time.monotonic(), cloud_ranges(msg, excluded, nearby=nearby)))
-            self.nearby.append((time.monotonic(), nearby))
-            self.nearby = self.nearby[-8:]
+            ranges = cloud_ranges(msg, excluded, nearby=nearby)
+            self.clouds.append((time.monotonic(), ranges, self.pose, nearby))
             self.clouds = self.clouds[-8:]
 
     def check_arc(self, v, w):
         now = time.monotonic()
-        for stamp, points in self.nearby:
+        for stamp, _, _, points in self.clouds:
             if now-stamp <= .4:
                 check_arc(points, v, w)
 
-    def ranges(self):
-        recent = [v for t, v in self.clouds if time.monotonic()-t <= .40]
+    def ranges(self, *, pivot=None):
+        now = time.monotonic()
+        recent = [(v, pose, hits) for t, v, pose, hits in self.clouds if now-t <= .40]
         if len(recent) < 2:
             raise RuntimeError("缺少连续点云")
-        return {key: min(r[key] for r in recent) for key in recent[0]}
+        result = {key: min(r[key] for r, _, _ in recent) for key in recent[0][0]}
+        if pivot:
+            check_pivot(result, pivot, self.pose, ((p, h) for _, p, h in recent))
+        return result
 
     def validate(self, action=None):
         now = time.monotonic()

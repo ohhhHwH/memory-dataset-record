@@ -14,8 +14,9 @@ AXES = {
 PAIRS = {"round-trip": ("forward", "backward"), "turn-pair": ("turn-left", "turn-right")}
 # Board soma.yaml footprint ±0.40 by ±0.25 m. Include Nav2's 0.05 m axis
 # padding, then the permitted center drift. Round outwards to a centimeter.
+HALF_LENGTH, HALF_WIDTH, MARGIN = .40, .25, .05
 TURN_DRIFT_M = .035
-TURN_RADIUS_M = math.ceil((math.hypot(.40 + .05, .25 + .05) + TURN_DRIFT_M) * 100) / 100
+TURN_RADIUS_M = math.ceil((math.hypot(HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN) + TURN_DRIFT_M) * 100) / 100
 FORWARD_LIMIT_M = .72
 CORRIDOR_HALF_WIDTH_M = .36
 
@@ -140,6 +141,55 @@ def tracking_action(v, w):
     if v:
         return "forward"
     return "turn-left" if w > 0 else "turn-right"
+
+
+def pivot_gap(x, y, direction, cell_pad):
+    """Lower bound on distance to the swept padded body throughout one pivot.
+
+    Cover the whole yaw excursion allowed by the SDK supervisor, including
+    reverse drift. The arc-length term encloses motion between samples.
+    """
+    import numpy as np
+    length, width = HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN
+    angles, stride = np.linspace(-.045, .35, 41, retstep=True)
+    gap = np.full_like(x, np.inf, dtype=float)
+    for angle in direction*angles:
+        c, s = math.cos(angle), math.sin(angle)
+        u, v = np.abs(c*x+s*y)-length, np.abs(c*y-s*x)-width
+        gap = np.minimum(gap, np.hypot(np.maximum(0., u), np.maximum(0., v)))
+    return gap - (cell_pad + TURN_DRIFT_M + .5*stride*math.hypot(length, width))
+
+
+def check_pivot(ranges, action, pose, scans):
+    """Check the requested turn against recent returns in the current body frame.
+
+    The circumscribed circle is a broad-phase filter. A range without its
+    coordinates cannot prove clearance and falls back to the full disk.
+    """
+    import numpy as np
+
+    distance = ranges[action]
+    if pose is None or not math.isfinite(distance) or distance <= 0:
+        return check_range(ranges, action)
+    points = []
+    matched = False
+    for origin, hits in scans:
+        if origin is None:
+            return check_range(ranges, action)
+        dx, dy, yaw = pose.delta(origin)
+        c, s = math.cos(yaw), math.sin(yaw)
+        for x, y in hits:
+            matched |= abs(math.hypot(x, y)-distance) < 1e-5
+            u, v = dx+c*x-s*y, dy+s*x+c*y
+            if math.hypot(u, v) <= TURN_RADIUS_M:
+                points.append((u, v))
+    if not matched:
+        check_range(ranges, action)
+    if points:
+        x, y = np.asarray(points).T
+        gap = pivot_gap(x, y, AXES[action][2], 0.)
+        if not np.all(gap > 0):
+            raise Obstructed(f"{action} 转向扫过近场回波，停止")
 
 
 def check_arc(points, v, w):
