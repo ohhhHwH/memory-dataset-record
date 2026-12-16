@@ -104,7 +104,8 @@ class InitMapTest(unittest.TestCase):
     def test_invalid_options_rejected_before_ros(self):
         flags = ["record", "--init-map", "--map", "room", "--session-type", "exploration"]
         invalid = [["--confirm-clear"], ["--validate-dataset"], ["--explore-steps", "2"], ["--explore-steps", "-1"],
-                   ["--explore-steps", "-1", "--confirm-clear"],
+                   ["--explore-steps", "-1", "--confirm-clear"], ["--explore-max-speed", "0.1"],
+                   *(["--explore-all", "--explore-max-speed", v] for v in ["0", "-1", "nan", ".251"]),
                    ["--explore-all", "--explore-steps", "0", "--confirm-clear"],
                    ["--explore-all", "--explore-steps", "3", "--confirm-clear"],
                    ["--explore-all", "--confirm-clear", "--explore-timeout", "-1"],
@@ -122,7 +123,7 @@ class InitMapTest(unittest.TestCase):
 
     def test_explore_all_launch_propagates_guarded_mode_and_timeout(self):
         argv = ["record", "--init-map", "--map", "room", "--session-type", "exploration",
-                "--explore-all", "--confirm-clear", "--explore-timeout", "600"]
+                "--explore-all", "--confirm-clear", "--explore-timeout", "600", "--explore-max-speed", ".18"]
         with patch.object(sys, "argv", argv), patch.object(record_go2, "_settings", side_effect=StopIteration), \
                 patch.object(record_go2, "_configure_session") as configure, self.assertRaises(StopIteration):
             record_go2.main()
@@ -132,6 +133,7 @@ class InitMapTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--steps")+1], str(launch.EXPLORE_ALL))
         self.assertIn("--confirm-clear", cmd)
         self.assertEqual(cmd[cmd.index("--timeout")+1], "600")
+        self.assertEqual(cmd[cmd.index("--max-speed")+1], "0.18")
         self.assertEqual(mapping.timeout_ns, 625_000_000_000)
 
     def test_all_has_no_total_limit_and_supports_longer_user_budgets(self):

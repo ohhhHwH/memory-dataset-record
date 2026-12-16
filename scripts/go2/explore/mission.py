@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import math
 from types import SimpleNamespace
 
+from ..control.guard import TRACK_MAX_V
 from .controller import decision
 from .launch import EXPLORE_ALL, verified_motion
 
@@ -12,13 +13,13 @@ def arrived(pose, goal):
             and abs(math.remainder(pose[2]-goal[2], math.tau)) <= .22)
 
 
-def goal_budget(choice, pose):
-    # Budget for GO2's 0.10 m/s follower, turning and approach deceleration.
+def goal_budget(choice, pose, max_speed=TRACK_MAX_V):
+    # Upstream budgets 7 s/m and a 60 s minimum. Scale for a slower request.
     # A long route can take more than the old per-leg or mission timeouts.
     if choice["reason"] == "sweep":
         return 15.
     path = choice.get("path_m") or 1.5*math.dist(pose[:2], choice["goal"])
-    return max(60., 35.+13.*path)
+    return max(60., 7.*path*TRACK_MAX_V/max_speed)
 
 
 def _plan(runtime, nav, pool):
@@ -88,7 +89,8 @@ class LocalNavigation:
         pose = self.rt.slam.pose
         self.emit_plan(choice, pose)
         goal = [*choice["goal"], choice["goal_yaw"]]
-        receipt = self.nav.navigate(goal, self.driver, timeout=goal_budget(choice, pose))
+        speed = getattr(self.rt.args, "max_speed", TRACK_MAX_V)
+        receipt = self.nav.navigate(goal, self.driver, timeout=goal_budget(choice, pose, speed))
         if (receipt.get("stopped") is not True or receipt.get("sdk_stop_ack") is not True
                 or receipt.get("sdk_exit") != 0):
             raise RuntimeError("未确认导航停车，禁止重试")
@@ -109,7 +111,8 @@ def navigate_frontiers(runtime, nav, driver):
         raise RuntimeError("缺少探索授权")
     search = runtime.search
     runtime.emit("exploration_started", step_limit=EXPLORE_ALL, strategy=search.strategy,
-                 navigation="nav2", controller="standalone_explore", upstream="e30faa7")
+                 navigation="nav2", controller="standalone_explore", upstream="e30faa7",
+                 max_speed_m_s=getattr(runtime.args, "max_speed", TRACK_MAX_V))
     runtime.wait(runtime.args.observe)
     with ThreadPoolExecutor(max_workers=1) as pool:
         adapter = LocalNavigation(runtime, nav, driver, pool)

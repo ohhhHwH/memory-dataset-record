@@ -1,0 +1,277 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>统一速度请求与底盘上限</title><style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;background:#f2f5f6;color:#172e3c;font:16px/1.68 system-ui,"Noto Sans CJK SC",sans-serif}
+main,header>div,nav>div{width:min(1200px,94%);margin:auto}header{background:#0d2635;color:white;border-top:6px solid #24be9a}
+header>div{padding:32px 0 34px}header p{max-width:920px;color:#d0e5ec;font-size:17px}
+h1,h2,h3,strong{font-weight:700;line-height:1.35}h1{font-size:clamp(27px,4vw,44px);margin:15px 0}h2{margin-top:39px;font-size:24px;letter-spacing:-.02em}
+h3{font-size:18px;margin:23px 0 8px}p{margin:10px 0}code,pre,.mono,.eyebrow{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+.eyebrow{font-size:13px;color:#89e6d3;letter-spacing:.08em}a{color:#00685f;text-underline-offset:4px}
+nav{background:#fff;position:sticky;top:0;z-index:4;border-bottom:1px solid #c3d1d5}
+nav>div{display:flex;align-items:center;gap:18px;overflow:auto;white-space:nowrap;padding:11px 2px}nav a{text-decoration:none;font-size:14px;font-weight:600}
+button,input{font:inherit;font-size:14px;background:#fff;border:1px solid #a9bfc4;border-radius:6px;padding:9px 13px;color:#143346}
+button{cursor:pointer}button[aria-pressed=true]{background:#0d605a;color:white}input{min-width:0;max-width:100%}
+main{padding:15px 0 44px}.metrics,.pair,.links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:12px;margin:20px 0}
+.metrics>div,.card,details,figure,.links>a{padding:18px;background:#fff;border:1px solid #d2dfe2;border-radius:9px;min-width:0}
+.metrics strong{font-size:26px;color:#00685f;display:block;font-variant-numeric:tabular-nums}
+.metrics span,figcaption,.small,footer{color:#506876;font-size:14px}.lead{font-size:18px;max-width:1030px}
+.tag{display:inline-block;font-size:13px;font-weight:600;background:#d9f4ed;color:#006454;padding:4px 10px;border-radius:4px;margin:0 8px 6px 0}.warn{background:#ffe8ca;color:#834312}
+.note{border-left:4px solid #c07d24;padding:14px 18px;background:#fff7ed;color:#713f0e;margin:18px 0}
+.tbl{overflow:auto;background:white;border-radius:8px;border:1px solid #cddce0;margin:14px 0}
+table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:14px;line-height:1.6}
+td,th{padding:12px;vertical-align:top;border-bottom:1px solid #dce5e7;overflow-wrap:anywhere}
+th{color:#e2f4f6;background:#1c4355;font-size:13px}tr:nth-child(even){background:#f5f9fa}
+tr:last-child td{border-bottom:0}td:first-child{font-weight:650;color:#0b5856}
+.diff th:nth-child(1){width:16%}.diff th:nth-child(2){width:22%}.diff th:nth-child(3){width:20%}.diff th:nth-child(4){width:26%}.diff th:last-child{width:16%}
+.diff td:last-child,.params{font-family:ui-monospace,monospace;font-size:12px}.params th:first-child{width:37%}
+details{margin:13px 0}summary{cursor:pointer;font-weight:650}details details{padding:12px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.tools output{font-size:14px;margin-left:auto}
+pre{background:#102d3c;color:#e2f4f4;border-radius:7px;padding:16px;white-space:pre-wrap;font-size:13px;max-height:34em;overflow:auto}
+figure{margin:0;padding:16px}figcaption{margin-top:10px}svg{display:block;width:100%;height:auto}
+section.fix{margin-top:23px;padding-top:1px;border-top:1px solid #c5d5db}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr))}.card h3{margin-top:0}.links>a{text-decoration:none}
+.links small{display:block;color:#587488}footer{padding-top:24px;margin-top:30px;border-top:1px solid #ccd7de;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:740px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metrics>div{padding:12px}.metrics strong{font-size:21px}.pair{grid-template-columns:1fr}table{min-width:650px}h2{font-size:21px}.diff{min-width:0}.diff thead{display:none}.diff,.diff tbody,.diff tr,.diff td{display:block}.diff td{border:0;padding:5px 12px}.diff td:first-child{font-size:16px;padding-top:14px}.diff td:last-child{padding-bottom:13px;border-bottom:1px solid #dce5e7}.diff td:before{content:attr(data-label);color:#617684;margin-right:12px;font-weight:500;font-size:12px}header>div{padding:24px 0}.lead{font-size:16px}}
+@media print{body{background:#fff;font-size:11pt}header{background:#fff;color:#112832}header p,.eyebrow,th{color:#173749}nav,.tools{display:none}pre,.tbl{max-height:none;overflow:visible}th{background:#edf2f3}tr,figure,.card{break-inside:avoid}td{font-size:10pt;padding:7px}pre{background:#f0f3f5;color:#143346}a{color:#173749}}
+</style><body id="top"><header><div><div class="eyebrow">GO2 &nbsp; / &nbsp; EXPLORE &nbsp; · &nbsp; 修复 03 / 04 &nbsp; · &nbsp; 2026-12-16</div><h1>统一速度请求与底盘上限</h1><p>实机版使用了比参考 GO2 更低的独立速度上限，导致长路径耗时增加。两轮退出日志没有将速度判为终止原因。</p></div></header><nav><div><a href="#cause03">原因</a><a href="#delta03">差距</a><a href="#fix03">修改</a><a href="#test03">验证</a><a href="#src">源码</a><a href="#top">回到顶部</a></div></nav><main><span class="tag ">已改代码</span><span class="tag ">离线已测</span><span class="tag warn">待新版上机复测</span><h2 id="cause03">现象与原因</h2><p>移植时将短动作使用的 0.12 m/s 和 0.25 rad/s 上限也带入了连续导航。路径控制器只请求 0.10 m/s，Python 桥和 C++ 进程又分别限幅。首轮仅右转，第二轮首段实际峰值指令 0.10 m/s。这个差距会拖慢走廊行进，无法单独解释两个目标切换时的错误。</p><h2 id="delta03">与上游的差距</h2><p>Explore 的 max_speed_m_s 默认 0.25，含义是最高允许值。导航服务会查询和设置上限，在任务结束时恢复。参考 GO2 的 Nav2 参数为 0.30 m/s 和 0.40 rad/s，底盘清单为 0.25 m/s 和 0.40 rad/s。最终应取各层允许值的交集。具体部署还可能另行配置。</p><h2 id="fix03">具体修改</h2><p>独立任务新增 --explore-max-speed，允许大于零且至多 0.25 m/s，默认 0.25。临时配置同步修改 RPP 期望速度和两个调速下限，独立进程退出即释放配置。桥接层和 C++ 连续跟踪上限同步改成 0.25 m/s 与 0.40 rad/s。以 0.30 m/s² 和 0.80 rad/s² 限制升速，减速和停车立即响应。曲线等比缩放，原地转向请求仍为 0.22 rad/s。MRTSP 时间代价和导航段预算一起更新。短动作仍使用原限制。</p><div class="tbl"><table class=""><thead><tr><th>环节</th><th>实机基线</th><th>修改后</th><th>含义</th></tr></thead><tbody><tr><td>期望前进速度</td><td>0.10</td><td>0.25 或更小任务值</td><td>m/s</td></tr><tr><td>Python / SDK2</td><td>0.12 / 0.25</td><td>0.25 / 0.40</td><td>m/s 和 rad/s</td></tr><tr><td>20 Hz 起步第一帧上限</td><td>无统一平移斜坡</td><td>0.015 / 0.040</td><td>m/s 和 rad/s</td></tr><tr><td>单目标预算</td><td>max(60,35+13L)</td><td>max(60,7L×0.25/v)</td><td>L 为路径米数，v 为请求上限，结果为秒</td></tr></tbody></table></div><h2 id="test03">验证结果与范围</h2><p>实测前的离线证据包括 0.075、0.18、0.25 m/s 三档配置、首帧升速、曲率、零速、越界和 C++ 工作进程边界测试。参考上限不能证明这台机器在该上限下的制动距离。新版尚未在实机验证起步、弯道、指定上限下停车和长距离跟踪。</p><h2 id="src">源文件与证据</h2><details><summary>查看本次相关代码差异</summary><pre>diff --git a/scripts/go2/explore/launch.py b/scripts/go2/explore/launch.py
+index c057c67..b340dd1 100644
+--- a/scripts/go2/explore/launch.py
++++ b/scripts/go2/explore/launch.py
+@@ -13,6 +13,7 @@ import sys
+ import time
+
+ from .. import record_control
++from ..control.guard import TRACK_MAX_V
+ from ..control.session import EXPLORE_CANCEL
+
+
+@@ -84,11 +85,16 @@ def add_options(parser):
+     group.add_argument(&quot;--validate-dataset&quot;, action=&quot;store_true&quot;, help=&quot;全程探索导出后另行校验数据集，默认跳过&quot;)
+     group.add_argument(&quot;--explore-strategy&quot;, choices=(&quot;frontier_greedy&quot;, &quot;mrtsp&quot;), default=&quot;frontier_greedy&quot;,
+                        help=&quot;全程选点策略，默认使用 Robonix 贪心前沿&quot;)
++    group.add_argument(&quot;--explore-max-speed&quot;, type=float, metavar=&quot;M/S&quot;,
++                       help=&quot;仅 --explore-all 设置前进速度上限，默认 0.25 m/s&quot;)
+     group.add_argument(&quot;--explore-timeout&quot;, type=int, help=&quot;探索总秒数，全程默认 0 表示不限时，短测默认 90&quot;)
+     group.add_argument(&quot;--observe-seconds&quot;, type=float, default=3., help=&quot;只观察时的采样秒数，另含保存耗时&quot;)
+
+
+ def check_options(args):
++    if getattr(args, &quot;explore_max_speed&quot;, None) is not None and (
++            not args.explore_all or not 0 &lt; args.explore_max_speed &lt;= TRACK_MAX_V):
++        raise ValueError(&quot;--explore-max-speed 需要 --explore-all 和 (0, 0.25] m/s 内的速度&quot;)
+     if getattr(args, &quot;validate_dataset&quot;, False) and not args.explore_all:
+         raise ValueError(&quot;--validate-dataset 需要 --explore-all&quot;)
+     if getattr(args, &quot;mid360_extrinsics&quot;, None):
+@@ -142,6 +148,7 @@ class Mapping:
+                         &quot;--session&quot;, session_id, &quot;--generation&quot;, str(self.generation),
+                         &quot;--map&quot;, args.map_id, &quot;--steps&quot;, str(args.explore_steps),
+                         &quot;--strategy&quot;, getattr(args, &quot;explore_strategy&quot;, &quot;frontier_greedy&quot;),
++                        &quot;--max-speed&quot;, str(getattr(args, &quot;explore_max_speed&quot;, None) or TRACK_MAX_V),
+                         &quot;--timeout&quot;, str(args.explore_timeout), &quot;--observe&quot;, str(args.observe_seconds)]
+         if args.confirm_clear:
+             self.command.append(&quot;--confirm-clear&quot;)
+diff --git a/scripts/go2/explore/mission.py b/scripts/go2/explore/mission.py
+index 7be43cf..296ca50 100644
+--- a/scripts/go2/explore/mission.py
++++ b/scripts/go2/explore/mission.py
+@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
+ import math
+ from types import SimpleNamespace
+
++from ..control.guard import TRACK_MAX_V
+ from .controller import decision
+ from .launch import EXPLORE_ALL, verified_motion
+
+@@ -12,13 +13,13 @@ def arrived(pose, goal):
+             and abs(math.remainder(pose[2]-goal[2], math.tau)) &lt;= .22)
+
+
+-def goal_budget(choice, pose):
+-    # Budget for GO2&#x27;s 0.10 m/s follower, turning and approach deceleration.
++def goal_budget(choice, pose, max_speed=TRACK_MAX_V):
++    # Upstream budgets 7 s/m and a 60 s minimum. Scale for a slower request.
+     # A long route can take more than the old per-leg or mission timeouts.
+     if choice[&quot;reason&quot;] == &quot;sweep&quot;:
+         return 15.
+     path = choice.get(&quot;path_m&quot;) or 1.5*math.dist(pose[:2], choice[&quot;goal&quot;])
+-    return max(60., 35.+13.*path)
++    return max(60., 7.*path*TRACK_MAX_V/max_speed)
+
+
+ def _plan(runtime, nav, pool):
+@@ -88,7 +89,8 @@ class LocalNavigation:
+         pose = self.rt.slam.pose
+         self.emit_plan(choice, pose)
+         goal = [*choice[&quot;goal&quot;], choice[&quot;goal_yaw&quot;]]
+-        receipt = self.nav.navigate(goal, self.driver, timeout=goal_budget(choice, pose))
++        speed = getattr(self.rt.args, &quot;max_speed&quot;, TRACK_MAX_V)
++        receipt = self.nav.navigate(goal, self.driver, timeout=goal_budget(choice, pose, speed))
+         if (receipt.get(&quot;stopped&quot;) is not True or receipt.get(&quot;sdk_stop_ack&quot;) is not True
+                 or receipt.get(&quot;sdk_exit&quot;) != 0):
+             raise RuntimeError(&quot;未确认导航停车，禁止重试&quot;)
+@@ -109,7 +111,8 @@ def navigate_frontiers(runtime, nav, driver):
+         raise RuntimeError(&quot;缺少探索授权&quot;)
+     search = runtime.search
+     runtime.emit(&quot;exploration_started&quot;, step_limit=EXPLORE_ALL, strategy=search.strategy,
+-                 navigation=&quot;nav2&quot;, controller=&quot;standalone_explore&quot;, upstream=&quot;e30faa7&quot;)
++                 navigation=&quot;nav2&quot;, controller=&quot;standalone_explore&quot;, upstream=&quot;e30faa7&quot;,
++                 max_speed_m_s=getattr(runtime.args, &quot;max_speed&quot;, TRACK_MAX_V))
+     runtime.wait(runtime.args.observe)
+     with ThreadPoolExecutor(max_workers=1) as pool:
+         adapter = LocalNavigation(runtime, nav, driver, pool)
+diff --git a/scripts/go2/explore/search.py b/scripts/go2/explore/search.py
+index 61d077e..9d58c13 100644
+--- a/scripts/go2/explore/search.py
++++ b/scripts/go2/explore/search.py
+@@ -3,7 +3,7 @@
+ from copy import copy
+ import math
+
+-from ..control.guard import HALF_LENGTH, HALF_WIDTH, MARGIN
++from ..control.guard import HALF_LENGTH, HALF_WIDTH, MARGIN, TRACK_MAX_V, TRACK_MAX_W
+ from ..motion import MOTION_MIN_DISTANCE_M
+ from .vendor import frontier, strategies
+ from .vendor.controller import ExploreController
+@@ -15,9 +15,9 @@ XY_GOAL_TOLERANCE_M = .12
+
+
+ class Search(ExploreController):
+-    def __init__(self, strategy=&quot;frontier_greedy&quot;):
++    def __init__(self, strategy=&quot;frontier_greedy&quot;, *, max_speed=TRACK_MAX_V):
+         super().__init__(strategy=strategies.validate(strategy), robot_radius_m=HALF_WIDTH + MARGIN,
+-                         mrtsp={&quot;vmax_m_s&quot;: .12, &quot;wmax_rad_s&quot;: .25})
++                         mrtsp={&quot;vmax_m_s&quot;: max_speed, &quot;wmax_rad_s&quot;: TRACK_MAX_W})
+
+     def visited_cells(self, grid):
+         return self._visited_cells(grid, self.trail.copy())
+diff --git a/scripts/go2/explore/worker.py b/scripts/go2/explore/worker.py
+index 10a5ced..3be91c8 100644
+--- a/scripts/go2/explore/worker.py
++++ b/scripts/go2/explore/worker.py
+@@ -14,6 +14,7 @@ import time
+ from .controller import explore
+ from .launch import EVENTS, EXPLORE_ALL
+ from .slam import Slam, StaleMap
++from ..control.guard import TRACK_MAX_V
+ from ..control.session import EXPLORE_CANCEL
+
+
+@@ -206,7 +207,7 @@ class Runtime:
+         try:
+             if self.args.steps == EXPLORE_ALL:
+                 from .search import Search
+-                self.search = Search(self.args.strategy)
++                self.search = Search(self.args.strategy, max_speed=self.args.max_speed)
+             if self.args.steps == EXPLORE_ALL and self.args.confirm_clear:
+                 self.slam.confirmed_odom = self.slam._odom
+                 from .mission import navigate_frontiers
+@@ -234,13 +235,14 @@ def main():
+     parser.add_argument(&quot;--generation&quot;, type=int, required=True)
+     parser.add_argument(&quot;--steps&quot;, type=int, required=True)
+     parser.add_argument(&quot;--strategy&quot;, choices=(&quot;frontier_greedy&quot;, &quot;mrtsp&quot;), default=&quot;frontier_greedy&quot;)
++    parser.add_argument(&quot;--max-speed&quot;, type=float, default=TRACK_MAX_V)
+     parser.add_argument(&quot;--timeout&quot;, type=int, required=True)
+     parser.add_argument(&quot;--observe&quot;, type=float, required=True)
+     parser.add_argument(&quot;--confirm-clear&quot;, action=&quot;store_true&quot;)
+     parser.add_argument(&quot;--stop-fd&quot;, type=int)
+     parser.add_argument(&quot;--mid360-fd&quot;, type=int)
+     args = parser.parse_args()
+-    if (not EXPLORE_ALL &lt;= args.steps &lt;= 50
++    if (not 0 &lt; args.max_speed &lt;= TRACK_MAX_V or not EXPLORE_ALL &lt;= args.steps &lt;= 50
+             or (args.steps != EXPLORE_ALL and bool(args.steps) != args.confirm_clear)
+             or (args.stop_fd is not None) != args.confirm_clear
+             or args.parent != os.getppid() or args.timeout &lt; (0 if args.steps == EXPLORE_ALL else 1)):
+diff --git a/sdk/go2/go2_sport_worker.cpp b/sdk/go2/go2_sport_worker.cpp
+index a2d60f6..d500d58 100644
+--- a/sdk/go2/go2_sport_worker.cpp
++++ b/sdk/go2/go2_sport_worker.cpp
+@@ -179,7 +179,7 @@ const char* drive(SportClient&amp; client, Motion m, Ns ready, unsigned&amp; moves) {
+       std::memcpy(&amp;m.x, packet + 8, 4);
+       std::memcpy(&amp;m.yaw, packet + 12, 4);
+       if (!std::isfinite(m.x) || !std::isfinite(m.yaw) ||
+-          m.x &lt; 0 || m.x &gt; 0.12f || std::abs(m.yaw) &gt; 0.25f)
++          m.x &lt; 0 || m.x &gt; 0.25f || std::abs(m.yaw) &gt; 0.40f)
+         return &quot;invalid tracking velocity&quot;;
+     } else if (!decimal(data, stamp)) {
+       return &quot;invalid heartbeat&quot;;
+diff --git a/tests/test_go2_init_map.py b/tests/test_go2_init_map.py
+index 5b37755..8e84afd 100644
+--- a/tests/test_go2_init_map.py
++++ b/tests/test_go2_init_map.py
+@@ -104,7 +104,8 @@ class InitMapTest(unittest.TestCase):
+     def test_invalid_options_rejected_before_ros(self):
+         flags = [&quot;record&quot;, &quot;--init-map&quot;, &quot;--map&quot;, &quot;room&quot;, &quot;--session-type&quot;, &quot;exploration&quot;]
+         invalid = [[&quot;--confirm-clear&quot;], [&quot;--validate-dataset&quot;], [&quot;--explore-steps&quot;, &quot;2&quot;], [&quot;--explore-steps&quot;, &quot;-1&quot;],
+-                   [&quot;--explore-steps&quot;, &quot;-1&quot;, &quot;--confirm-clear&quot;],
++                   [&quot;--explore-steps&quot;, &quot;-1&quot;, &quot;--confirm-clear&quot;], [&quot;--explore-max-speed&quot;, &quot;0.1&quot;],
++                   *([&quot;--explore-all&quot;, &quot;--explore-max-speed&quot;, v] for v in [&quot;0&quot;, &quot;-1&quot;, &quot;nan&quot;, &quot;.251&quot;]),
+                    [&quot;--explore-all&quot;, &quot;--explore-steps&quot;, &quot;0&quot;, &quot;--confirm-clear&quot;],
+                    [&quot;--explore-all&quot;, &quot;--explore-steps&quot;, &quot;3&quot;, &quot;--confirm-clear&quot;],
+                    [&quot;--explore-all&quot;, &quot;--confirm-clear&quot;, &quot;--explore-timeout&quot;, &quot;-1&quot;],
+@@ -122,7 +123,7 @@ class InitMapTest(unittest.TestCase):
+
+     def test_explore_all_launch_propagates_guarded_mode_and_timeout(self):
+         argv = [&quot;record&quot;, &quot;--init-map&quot;, &quot;--map&quot;, &quot;room&quot;, &quot;--session-type&quot;, &quot;exploration&quot;,
+-                &quot;--explore-all&quot;, &quot;--confirm-clear&quot;, &quot;--explore-timeout&quot;, &quot;600&quot;]
++                &quot;--explore-all&quot;, &quot;--confirm-clear&quot;, &quot;--explore-timeout&quot;, &quot;600&quot;, &quot;--explore-max-speed&quot;, &quot;.18&quot;]
+         with patch.object(sys, &quot;argv&quot;, argv), patch.object(record_go2, &quot;_settings&quot;, side_effect=StopIteration), \
+                 patch.object(record_go2, &quot;_configure_session&quot;) as configure, self.assertRaises(StopIteration):
+             record_go2.main()
+@@ -132,6 +133,7 @@ class InitMapTest(unittest.TestCase):
+         self.assertEqual(cmd[cmd.index(&quot;--steps&quot;)+1], str(launch.EXPLORE_ALL))
+         self.assertIn(&quot;--confirm-clear&quot;, cmd)
+         self.assertEqual(cmd[cmd.index(&quot;--timeout&quot;)+1], &quot;600&quot;)
++        self.assertEqual(cmd[cmd.index(&quot;--max-speed&quot;)+1], &quot;0.18&quot;)
+         self.assertEqual(mapping.timeout_ns, 625_000_000_000)
+
+     def test_all_has_no_total_limit_and_supports_longer_user_budgets(self):
+diff --git a/tests/test_go2_sport_worker.py b/tests/test_go2_sport_worker.py
+index 31ffe9f..6dad85f 100644
+--- a/tests/test_go2_sport_worker.py
++++ b/tests/test_go2_sport_worker.py
+@@ -182,21 +182,23 @@ class SportWorker(unittest.TestCase):
+             self.assertIn(b&quot;moves=0&quot;, self.finish(proc, ok=True))
+
+     def test_tracking_accepts_new_bounded_commands_and_stops_on_loss(self):
+-        for fault in (&quot;none&quot;, &quot;drop&quot;, &quot;repeat&quot;, &quot;before_classic&quot;, &quot;reverse&quot;, &quot;nan&quot;, &quot;limit&quot;):
++        for fault in (&quot;none&quot;, &quot;drop&quot;, &quot;repeat&quot;, &quot;before_classic&quot;, &quot;reverse&quot;, &quot;nan&quot;, &quot;limit&quot;, &quot;yaw_limit&quot;):
+             with self.subTest(fault=fault), self.worker(&quot;track&quot;, 0, 0) as (proc, channel, _):
+                 self.ready(proc)
+                 if fault != &quot;before_classic&quot;:
+                     channel.send(b&quot;CLASSIC&quot;)
+                     self.assertEqual(self.read(proc.stderr), b&quot;CLASSIC 1&quot;)
+                     self.assertEqual(self.read(proc.stdout), b&quot;CLASSIC_OK&quot;)
+-                v = {&quot;reverse&quot;: -.1, &quot;nan&quot;: float(&quot;nan&quot;), &quot;limit&quot;: .121}.get(fault, .1)
+-                packet = struct.pack(&quot;=Qff&quot;, time.monotonic_ns(), v, .2)
++                v = {&quot;reverse&quot;: -.1, &quot;nan&quot;: float(&quot;nan&quot;), &quot;limit&quot;: .251}.get(fault, .1)
++                packet = struct.pack(&quot;=Qff&quot;, time.monotonic_ns(), v, .401 if fault == &quot;yaw_limit&quot; else .2)
+                 channel.send(packet)
+                 if fault in (&quot;none&quot;, &quot;drop&quot;, &quot;repeat&quot;):
+                     self.assertEqual(self.read(proc.stderr), b&quot;MOVE 0.1 0 0.2&quot;)
+                     if fault == &quot;repeat&quot;:
+                         channel.send(packet)
+                     if fault == &quot;none&quot;:
++                        channel.send(struct.pack(&quot;=Qff&quot;, time.monotonic_ns(), .25, -.40))
++                        self.assertEqual(self.read(proc.stderr), b&quot;MOVE 0.25 0 -0.4&quot;)
+                         channel.send(struct.pack(&quot;=Qff&quot;, time.monotonic_ns(), 0., 0.))
+                         self.assertEqual(self.read(proc.stderr), b&quot;STOP&quot;)
+                         channel.send(struct.pack(&quot;=Qff&quot;, time.monotonic_ns(), 0., -.22))
+</pre></details><details><summary>查看两轮实机事件的关键字段</summary><pre>{&quot;event&quot;: &quot;exploration_started&quot;, &quot;timestamp_ns&quot;: 1797430186444643714, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;strategy&quot;: &quot;frontier_greedy&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430189761535174, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;pose&quot;: [2.1179990201447234, 0.08861594035226904, -0.028987336225477778], &quot;area_m2&quot;: 26.090000777542596, &quot;frontiers&quot;: 20, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.6815215269028092, -5.045724375627474], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430200067635598, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;goal&quot;: [1.6815215269028092, -5.045724375627474, -1.6555970015506871], &quot;pose&quot;: [2.1029898773541342, 0.12578640309324682, -1.3598239066470454], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 114, &quot;delta_xy_m_yaw_rad&quot;: [-0.0075490033354554, 0.05531099644117906, -1.3177261485647087], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;机身即将扫过占据格或未观测区域&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430202878246003, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;pose&quot;: [2.1026526761147486, 0.1266404739873211, -1.3576066164785996], &quot;area_m2&quot;: 48.40250144250692, &quot;frontiers&quot;: 33, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [-0.5098160936911014, -0.10538219221612397], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797430205554998189, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;点云采集时间落后于里程计&quot;}
+{&quot;event&quot;: &quot;exploration_started&quot;, &quot;timestamp_ns&quot;: 1797430256685343009, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;strategy&quot;: &quot;mrtsp&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430260387283844, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.111073279388903, 0.1390669206765624, -1.3558757468753455], &quot;area_m2&quot;: 37.040001103878026, &quot;frontiers&quot;: 23, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [2.098616360993468, -5.3900040361711845], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430276178915088, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;goal&quot;: [2.098616360993468, -5.3900040361711845, -1.1692157866860171], &quot;pose&quot;: [2.1624308385806383, -0.6121960583383292, -1.6662129065154336], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 194, &quot;delta_xy_m_yaw_rad&quot;: [0.7512110357713445, -0.09345572858899878, -0.3004681512098637], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;该方向无有效回波，需要现场检查盲区&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430279030390710, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.162737452000264, -0.6101311635188885, -1.6607633985121137], &quot;area_m2&quot;: 51.32500152960421, &quot;frontiers&quot;: 25, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.2986163490725389, -6.207114859199002], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430283658835530, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;goal&quot;: [1.2986163490725389, -6.207114859199002, -2.827654440253252], &quot;pose&quot;: [2.1688957370008075, -0.6116704655905071, -1.6805945132904627], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 3, &quot;delta_xy_m_yaw_rad&quot;: [0.0052385273267978715, 0.009213031371259261, -0.005614900414117052], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;该方向无有效回波，需要现场检查盲区&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430286363362878, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.169318679027077, -0.6098417596179873, -1.683001432117209], &quot;area_m2&quot;: 53.31250158883633, &quot;frontiers&quot;: 29, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.6986163550330033, -2.4183577005808274], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797430288759915187, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;点云采集时间落后于里程计&quot;}</pre></details><p><a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/controller.py">Explore 控制循环</a>　·　<a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/CAPABILITY.md">调用参数</a>　·　<a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/soma.py">足迹换算</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/robonix_manifest.yaml">机器人清单</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/config/nav2_params_go2.yaml">Nav2 参考配置</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/config/navigate.xml">恢复树</a></p><footer>2026 年 12 月 16 日 · 上海时间　｜　实机基线 0246ad6　｜　上游 Explore e30faa7　｜　参考机器人配置 5b680d7<br>本页可离线打开。实机数据属于修改前的两次任务，修改后的物理运动尚未复测。未执行数据集校验。</footer></main><script>
+const q = document.querySelector('#q'), groups=[...document.querySelectorAll('.group')];
+for(const row of document.querySelectorAll('.diff tbody tr'))[...row.cells].forEach((td,i)=>td.dataset.label=['','上游','实机版','本次','源码'][i]);
+if(q){let mode='全部'; const btns=[...document.querySelectorAll('button[data-filter]')];
+function update(){let n=0;for(const group of groups){let visible=0;for(const r of group.querySelectorAll('tbody tr')){r.hidden=!r.textContent.toLowerCase().includes(q.value.toLowerCase().trim()) || (mode!=='全部' && !r.cells[3].textContent.startsWith(mode)); if(!r.hidden)visible++}group.hidden=!visible;n+=visible}
+document.querySelector('#count').textContent='显示 '+n+' 项';btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.filter===mode))}
+q.oninput=update;btns.forEach(b=>b.onclick=()=>{mode=b.dataset.filter;update()});update()}
+</script></body></html>

@@ -182,21 +182,23 @@ class SportWorker(unittest.TestCase):
             self.assertIn(b"moves=0", self.finish(proc, ok=True))
 
     def test_tracking_accepts_new_bounded_commands_and_stops_on_loss(self):
-        for fault in ("none", "drop", "repeat", "before_classic", "reverse", "nan", "limit"):
+        for fault in ("none", "drop", "repeat", "before_classic", "reverse", "nan", "limit", "yaw_limit"):
             with self.subTest(fault=fault), self.worker("track", 0, 0) as (proc, channel, _):
                 self.ready(proc)
                 if fault != "before_classic":
                     channel.send(b"CLASSIC")
                     self.assertEqual(self.read(proc.stderr), b"CLASSIC 1")
                     self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
-                v = {"reverse": -.1, "nan": float("nan"), "limit": .121}.get(fault, .1)
-                packet = struct.pack("=Qff", time.monotonic_ns(), v, .2)
+                v = {"reverse": -.1, "nan": float("nan"), "limit": .251}.get(fault, .1)
+                packet = struct.pack("=Qff", time.monotonic_ns(), v, .401 if fault == "yaw_limit" else .2)
                 channel.send(packet)
                 if fault in ("none", "drop", "repeat"):
                     self.assertEqual(self.read(proc.stderr), b"MOVE 0.1 0 0.2")
                     if fault == "repeat":
                         channel.send(packet)
                     if fault == "none":
+                        channel.send(struct.pack("=Qff", time.monotonic_ns(), .25, -.40))
+                        self.assertEqual(self.read(proc.stderr), b"MOVE 0.25 0 -0.4")
                         channel.send(struct.pack("=Qff", time.monotonic_ns(), 0., 0.))
                         self.assertEqual(self.read(proc.stderr), b"STOP")
                         channel.send(struct.pack("=Qff", time.monotonic_ns(), 0., -.22))

@@ -1,0 +1,374 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>补齐 Nav2 目标内的重规划和恢复</title><style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;background:#f2f5f6;color:#172e3c;font:16px/1.68 system-ui,"Noto Sans CJK SC",sans-serif}
+main,header>div,nav>div{width:min(1200px,94%);margin:auto}header{background:#0d2635;color:white;border-top:6px solid #24be9a}
+header>div{padding:32px 0 34px}header p{max-width:920px;color:#d0e5ec;font-size:17px}
+h1,h2,h3,strong{font-weight:700;line-height:1.35}h1{font-size:clamp(27px,4vw,44px);margin:15px 0}h2{margin-top:39px;font-size:24px;letter-spacing:-.02em}
+h3{font-size:18px;margin:23px 0 8px}p{margin:10px 0}code,pre,.mono,.eyebrow{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+.eyebrow{font-size:13px;color:#89e6d3;letter-spacing:.08em}a{color:#00685f;text-underline-offset:4px}
+nav{background:#fff;position:sticky;top:0;z-index:4;border-bottom:1px solid #c3d1d5}
+nav>div{display:flex;align-items:center;gap:18px;overflow:auto;white-space:nowrap;padding:11px 2px}nav a{text-decoration:none;font-size:14px;font-weight:600}
+button,input{font:inherit;font-size:14px;background:#fff;border:1px solid #a9bfc4;border-radius:6px;padding:9px 13px;color:#143346}
+button{cursor:pointer}button[aria-pressed=true]{background:#0d605a;color:white}input{min-width:0;max-width:100%}
+main{padding:15px 0 44px}.metrics,.pair,.links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:12px;margin:20px 0}
+.metrics>div,.card,details,figure,.links>a{padding:18px;background:#fff;border:1px solid #d2dfe2;border-radius:9px;min-width:0}
+.metrics strong{font-size:26px;color:#00685f;display:block;font-variant-numeric:tabular-nums}
+.metrics span,figcaption,.small,footer{color:#506876;font-size:14px}.lead{font-size:18px;max-width:1030px}
+.tag{display:inline-block;font-size:13px;font-weight:600;background:#d9f4ed;color:#006454;padding:4px 10px;border-radius:4px;margin:0 8px 6px 0}.warn{background:#ffe8ca;color:#834312}
+.note{border-left:4px solid #c07d24;padding:14px 18px;background:#fff7ed;color:#713f0e;margin:18px 0}
+.tbl{overflow:auto;background:white;border-radius:8px;border:1px solid #cddce0;margin:14px 0}
+table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:14px;line-height:1.6}
+td,th{padding:12px;vertical-align:top;border-bottom:1px solid #dce5e7;overflow-wrap:anywhere}
+th{color:#e2f4f6;background:#1c4355;font-size:13px}tr:nth-child(even){background:#f5f9fa}
+tr:last-child td{border-bottom:0}td:first-child{font-weight:650;color:#0b5856}
+.diff th:nth-child(1){width:16%}.diff th:nth-child(2){width:22%}.diff th:nth-child(3){width:20%}.diff th:nth-child(4){width:26%}.diff th:last-child{width:16%}
+.diff td:last-child,.params{font-family:ui-monospace,monospace;font-size:12px}.params th:first-child{width:37%}
+details{margin:13px 0}summary{cursor:pointer;font-weight:650}details details{padding:12px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.tools output{font-size:14px;margin-left:auto}
+pre{background:#102d3c;color:#e2f4f4;border-radius:7px;padding:16px;white-space:pre-wrap;font-size:13px;max-height:34em;overflow:auto}
+figure{margin:0;padding:16px}figcaption{margin-top:10px}svg{display:block;width:100%;height:auto}
+section.fix{margin-top:23px;padding-top:1px;border-top:1px solid #c5d5db}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr))}.card h3{margin-top:0}.links>a{text-decoration:none}
+.links small{display:block;color:#587488}footer{padding-top:24px;margin-top:30px;border-top:1px solid #ccd7de;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:740px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metrics>div{padding:12px}.metrics strong{font-size:21px}.pair{grid-template-columns:1fr}table{min-width:650px}h2{font-size:21px}.diff{min-width:0}.diff thead{display:none}.diff,.diff tbody,.diff tr,.diff td{display:block}.diff td{border:0;padding:5px 12px}.diff td:first-child{font-size:16px;padding-top:14px}.diff td:last-child{padding-bottom:13px;border-bottom:1px solid #dce5e7}.diff td:before{content:attr(data-label);color:#617684;margin-right:12px;font-weight:500;font-size:12px}header>div{padding:24px 0}.lead{font-size:16px}}
+@media print{body{background:#fff;font-size:11pt}header{background:#fff;color:#112832}header p,.eyebrow,th{color:#173749}nav,.tools{display:none}pre,.tbl{max-height:none;overflow:visible}th{background:#edf2f3}tr,figure,.card{break-inside:avoid}td{font-size:10pt;padding:7px}pre{background:#f0f3f5;color:#143346}a{color:#173749}}
+</style><body id="top"><header><div><div class="eyebrow">GO2 &nbsp; / &nbsp; EXPLORE &nbsp; · &nbsp; 修复 04 / 04 &nbsp; · &nbsp; 2026-12-16</div><h1>补齐 Nav2 目标内的重规划和恢复</h1><p>实机版有持续路径跟踪，但行为树只会规划和跟踪。遇到可恢复的规划或控制故障时，原目标容易过早丢失。</p></div></header><nav><div><a href="#cause04">原因</a><a href="#delta04">差距</a><a href="#fix04">修改</a><a href="#test04">验证</a><a href="#src">源码</a><a href="#top">回到顶部</a></div></nav><main><span class="tag ">已改代码</span><span class="tag ">离线已测</span><span class="tag warn">待新版上机复测</span><h2 id="cause04">现象与原因</h2><p>原行为树仅按 1 Hz 重新计算路径。局部控制器失败，或者全局规划因代价图暂时不可用而失败，容易直接返回 Explore 计入失败。之前还将所有超过 180 ms 的速度静默都按运动中断处理。控制器已经发出零速时，正常的恢复等待也可能被误判。没有证据表明两轮实机最终退出是由行为树直接造成的。</p><h2 id="delta04">与上游的差距</h2><p>参考 GO2 配置的 navigate.xml 按 2 Hz 规划。规划和跟踪各带一次清理对应代价图后的重试，外层还有一次恢复机会，含双图清理与 Wait 分支。Explore 接收的是导航完成后的结果，恢复阶段通常不需要换前沿。</p><h2 id="fix04">具体修改</h2><p>按参考文件接入相同树结构，仅补本地 goal_checker_id。会话内增加 behavior_server 的 Wait，所有非控制器速度输出隔离。仅当上一条已经是零速时，允许短暂静默并发零速保持停车，超过 3 秒仍未恢复则结束本段。非零速断流仍按 180 ms 中断。清理只作用于 Nav2 代价图，不修改原始点云、持久占据图和实时机身碰撞检查。</p><details><summary>查看本地 Nav2 行为树</summary><pre>&lt;root main_tree_to_execute=&quot;MainTree&quot;&gt;
+  &lt;BehaviorTree ID=&quot;MainTree&quot;&gt;
+    &lt;RecoveryNode number_of_retries=&quot;1&quot; name=&quot;NavigateRecovery&quot;&gt;
+      &lt;PipelineSequence name=&quot;NavigateWithReplanning&quot;&gt;
+        &lt;RateController hz=&quot;2.0&quot;&gt;
+          &lt;RecoveryNode number_of_retries=&quot;1&quot; name=&quot;ComputePathToPose&quot;&gt;
+            &lt;ComputePathToPose goal=&quot;{goal}&quot; path=&quot;{path}&quot; planner_id=&quot;GridBased&quot;/&gt;
+            &lt;ClearEntireCostmap name=&quot;ClearGlobalCostmap&quot; service_name=&quot;global_costmap/clear_entirely_global_costmap&quot;/&gt;
+          &lt;/RecoveryNode&gt;
+        &lt;/RateController&gt;
+        &lt;RecoveryNode number_of_retries=&quot;1&quot; name=&quot;FollowPath&quot;&gt;
+          &lt;FollowPath path=&quot;{path}&quot; controller_id=&quot;FollowPath&quot; goal_checker_id=&quot;arrival&quot;/&gt;
+          &lt;ClearEntireCostmap name=&quot;ClearLocalCostmap&quot; service_name=&quot;local_costmap/clear_entirely_local_costmap&quot;/&gt;
+        &lt;/RecoveryNode&gt;
+      &lt;/PipelineSequence&gt;
+      &lt;ReactiveFallback name=&quot;SafeRecoveryFallback&quot;&gt;
+        &lt;GoalUpdated/&gt;
+        &lt;RoundRobin name=&quot;SafeRecoveryActions&quot;&gt;
+          &lt;Sequence name=&quot;ClearBothCostmaps&quot;&gt;
+            &lt;ClearEntireCostmap name=&quot;ClearLocalCostmapRecovery&quot; service_name=&quot;local_costmap/clear_entirely_local_costmap&quot;/&gt;
+            &lt;ClearEntireCostmap name=&quot;ClearGlobalCostmapRecovery&quot; service_name=&quot;global_costmap/clear_entirely_global_costmap&quot;/&gt;
+          &lt;/Sequence&gt;
+          &lt;Wait wait_duration=&quot;2.0&quot;/&gt;
+        &lt;/RoundRobin&gt;
+      &lt;/ReactiveFallback&gt;
+    &lt;/RecoveryNode&gt;
+  &lt;/BehaviorTree&gt;
+&lt;/root&gt;
+</pre></details><h2 id="test04">验证结果与范围</h2><p>实装 Nav2 Humble 在无外部网络的容器内运行。动态障碍场景重新规划并到达目标，贪心窄门场景完成两个前沿，MRTSP 完成四个前沿并进行复看。额外测试确保只有先停下的速度流允许恢复等待。额外注入了停车等待期间的缺回波超时，确认只结束当前目标。测试底盘为模拟器，未证明现场每个恢复分支均会触发。</p><h2 id="src">源文件与证据</h2><details><summary>查看本次相关代码差异</summary><pre>diff --git a/scripts/go2/explore/nav2.py b/scripts/go2/explore/nav2.py
+index 5c7bccc..b9c0e27 100644
+--- a/scripts/go2/explore/nav2.py
++++ b/scripts/go2/explore/nav2.py
+@@ -7,11 +7,13 @@ import subprocess
+ import tempfile
+ import time
+
+-from ..control.guard import Obstructed
++from ..control.guard import TRACK_ACCEL_V, TRACK_ACCEL_W, TRACK_MAX_V, TRACK_MAX_W, Obstructed
++from ..control.state import StaleCloud
+ from .slam import StaleMap
+
+ SERVERS = ((&quot;nav2_planner&quot;, &quot;planner_server&quot;), (&quot;nav2_controller&quot;, &quot;controller_server&quot;),
+-           (&quot;nav2_bt_navigator&quot;, &quot;bt_navigator&quot;), (&quot;nav2_lifecycle_manager&quot;, &quot;lifecycle_manager&quot;))
++           (&quot;nav2_behaviors&quot;, &quot;behavior_server&quot;), (&quot;nav2_bt_navigator&quot;, &quot;bt_navigator&quot;),
++           (&quot;nav2_lifecycle_manager&quot;, &quot;lifecycle_manager&quot;))
+
+
+ def preload_types():
+@@ -42,14 +44,14 @@ def check_install():
+         raise RuntimeError(f&quot;未找到完整的 Humble Nav2 环境，请检查 ros-humble-navigation2 和 ROS 环境。{exc}&quot;) from exc
+
+
+-def velocity(msg):
++def velocity(msg, max_speed=TRACK_MAX_V):
+     x, w = msg.linear.x, msg.angular.z
+-    if (not math.isfinite(x) or not math.isfinite(w) or not 0 &lt;= x &lt;= .12
++    if (not math.isfinite(x) or not math.isfinite(w) or not 0 &lt;= x &lt;= TRACK_MAX_V
+             or any(v != 0 for v in (msg.linear.y, msg.linear.z, msg.angular.x, msg.angular.y))):
+         raise RuntimeError(&quot;Nav2 输出了无效或不支持的速度&quot;)
+     # Pure pursuit can exceed the yaw limit on tight curves. Scale both
+     # components so the curvature and the checked trajectory are preserved.
+-    ratio = max(1., abs(w) / .25)
++    ratio = max(1., abs(w) / TRACK_MAX_W, x / max_speed)
+     return x / ratio, w / ratio
+
+
+@@ -64,10 +66,36 @@ def pivot_command(command, previous, dt):
+     if v or not w:
+         return command
+     start = abs(previous) if previous*w &gt; 0 else 0.
+-    limit = start + .8 * min(.05, max(0., dt))
++    limit = start + TRACK_ACCEL_W * min(.05, max(0., dt))
+     return v, math.copysign(min(abs(w), limit), w)
+
+
++def ramp(command, previous, dt):
++    &quot;&quot;&quot;Scale a curve as a unit. A stop or speed reduction is immediate.&quot;&quot;&quot;
++    v, w = command
++    if not v:
++        return pivot_command(command, previous[1], dt)
++    dt = max(0., min(.05, dt))
++    limit = previous[0] + TRACK_ACCEL_V*dt
++    angular = (abs(previous[1]) if w*previous[1] &gt; 0 else 0.) + TRACK_ACCEL_W*dt
++    factor = min(1., limit/v, angular/abs(w) if w else 1.)
++    return v*factor, w*factor
++
++
++def parameters(folder, ns, max_speed):
++    import yaml
++
++    if not 0 &lt; max_speed &lt;= TRACK_MAX_V:
++        raise ValueError(&quot;探索速度上限无效&quot;)
++    config = yaml.safe_load((folder/&quot;nav2.yaml&quot;).read_text().replace(&quot;__NS__&quot;, ns)
++                            .replace(&quot;__TREE__&quot;, str(folder/&quot;navigate.xml&quot;)))
++    follower = config[ns][&quot;controller_server&quot;][&quot;ros__parameters&quot;][&quot;FollowPath&quot;]
++    follower[&quot;desired_linear_vel&quot;] = max_speed
++    for key in (&quot;min_approach_linear_velocity&quot;, &quot;regulated_linear_scaling_min_speed&quot;):
++        follower[key] = min(max_speed, follower[key])
++    return yaml.safe_dump(config, sort_keys=False)
++
++
+ def _stop(processes):
+     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+         running = [proc for proc in processes if proc.poll() is None]
+@@ -97,8 +125,8 @@ def launch_nav2(runtime):
+     with ExitStack() as stack:
+         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=&quot;go2-nav-&quot;)))
+         params = scratch / &quot;nav2.yaml&quot;
+-        params.write_text((folder / &quot;nav2.yaml&quot;).read_text().replace(&quot;__NS__&quot;, ns)
+-                          .replace(&quot;__TREE__&quot;, str(folder / &quot;navigate.xml&quot;)))
++        speed = getattr(getattr(runtime, &quot;args&quot;, None), &quot;max_speed&quot;, TRACK_MAX_V)
++        params.write_text(parameters(folder, ns, speed))
+         processes = []
+         stack.callback(_stop, processes)
+         topic = ns + &quot;/tracking_velocity&quot;
+@@ -106,10 +134,11 @@ def launch_nav2(runtime):
+             raise RuntimeError(&quot;私有导航速度话题已占用&quot;)
+         for package, name in SERVERS:
+             program = Path(get_package_prefix(package)) / &quot;lib&quot; / package / name
++            output = topic if name == &quot;controller_server&quot; else ns + &quot;/unused_velocity&quot;
+             args = [str(program), &quot;--ros-args&quot;, &quot;--params-file&quot;, str(params),
+                     &quot;-r&quot;, &quot;__ns:=&quot; + ns, &quot;-r&quot;, &quot;/tf:=&quot; + ns + &quot;/tf&quot;,
+                     &quot;-r&quot;, &quot;/tf_static:=&quot; + ns + &quot;/tf_static&quot;,
+-                    &quot;-r&quot;, &quot;cmd_vel:=&quot; + topic, &quot;-r&quot;, &quot;/cmd_vel:=&quot; + topic,
++                    &quot;-r&quot;, &quot;cmd_vel:=&quot; + output, &quot;-r&quot;, &quot;/cmd_vel:=&quot; + output,
+                     &quot;--log-level&quot;, &quot;warn&quot;]
+             processes.append(subprocess.Popen(args, stdin=subprocess.DEVNULL))
+         client = ActionClient(node, NavigateToPose, ns + &quot;/navigate_to_pose&quot;)
+@@ -142,6 +171,7 @@ class Navigator:
+         self.enabled = False
+         self.costmap = None
+         self.planner = None
++        self.max_speed = getattr(getattr(runtime, &quot;args&quot;, None), &quot;max_speed&quot;, TRACK_MAX_V)
+
+     def path_length(self, goal):
+         &quot;&quot;&quot;Probe the same NavFn planner without arming SDK2 or publishing Twist.
+@@ -214,7 +244,7 @@ class Navigator:
+
+     def receive(self, msg):
+         if self.enabled:
+-            self.pending = (time.monotonic(), velocity(msg))
++            self.pending = (time.monotonic(), velocity(msg, self.max_speed))
+
+     def tick(self):
+         self.rt.tick()
+@@ -237,8 +267,8 @@ class Navigator:
+         self.pending = None
+         self.enabled = True
+         first_by = time.monotonic() + 3.
+-        last = None
+-        pivot = 0.
++        last = last_packet = None
++        previous = (0., 0.)
+         try:
+             while not result.done():
+                 self.tick()
+@@ -249,23 +279,36 @@ class Navigator:
+                 now = time.monotonic()
+                 if now &gt;= deadline or (last is None and now &gt;= first_by):
+                     return &quot;timeout&quot;, &quot;Nav2 未按时下发速度或到达目标&quot;
+-                if last is not None and now-last &gt; .18:
+-                    raise RuntimeError(&quot;Nav2 速度流中断&quot;)
+-                if not self.pending:
++                # A stopped controller can be silent while the BT clears a
++                # costmap or waits. Only send STOP packets in that gap. Never
++                # carry a nonzero command across the SDK watchdog.
++                if last is not None:
++                    if now-last &gt; .18 and previous != (0., 0.):
++                        raise RuntimeError(&quot;Nav2 速度流中断&quot;)
++                    if now-last &gt; 3.:
++                        return &quot;timeout&quot;, &quot;Nav2 恢复后未重新下发速度&quot;
++                if self.pending:
++                    stamp, command = self.pending
++                    self.pending = None
++                    dt = .05 if last is None else stamp-last
++                    last = stamp
++                elif last is not None and previous == (0., 0.) and now-last_packet &gt;= .08:
++                    # Keep the last real sample&#x27;s timestamp for the recovery
++                    # deadline. A coverage timeout here also ends just this leg.
++                    stamp, command, dt = now, (0., 0.), 0.
++                else:
+                     continue
+-                stamp, command = self.pending
+-                self.pending = None
+                 if now-stamp &gt; .1 or self.publisher_id() != self.publisher:
+                     raise RuntimeError(&quot;过期或非独占的 Nav2 指令&quot;)
+                 try:
+-                    v, w = pivot_command(command, pivot, .05 if last is None else stamp-last)
+-                    stream.send(v, w)
+-                    pivot = w if not v else 0.
++                    v, w = ramp(command, previous, dt)
++                    v, w = stream.send(v, w) or (v, w)
++                    previous = v, w
+                 except Obstructed as exc:
+                     if getattr(self.rt.slam, &quot;_correction_fault&quot;, None):
+                         return &quot;relocalized&quot;, str(exc)
+                     return &quot;blocked&quot;, str(exc)
+-                last = stamp
++                last_packet = stamp
+             status = result.result().status
+             if status == GoalStatus.STATUS_SUCCEEDED:
+                 return &quot;reached&quot;, &quot;&quot;
+@@ -302,7 +345,7 @@ class Navigator:
+                     result = handle.get_result_async()
+                     try:
+                         outcome, detail = self._follow(stream, result, time.monotonic()+timeout, goal)
+-                    except StaleMap as exc:
++                    except (StaleMap, StaleCloud) as exc:
+                         # Exit the stream first to obtain a verified SDK stop.
+                         # Cancel Nav2 before choosing from a newly matched map.
+                         outcome, detail = &quot;relocalized&quot;, str(exc)
+diff --git a/scripts/go2/explore/nav2.yaml b/scripts/go2/explore/nav2.yaml
+index 65ee4c6..b46ef0e 100644
+--- a/scripts/go2/explore/nav2.yaml
++++ b/scripts/go2/explore/nav2.yaml
+@@ -3,7 +3,7 @@ __NS__:
+   planner_server:
+     ros__parameters:
+       planner_plugins: [GridBased]
+-      expected_planner_frequency: 1.0
++      expected_planner_frequency: 2.0
+       GridBased:
+         plugin: nav2_navfn_planner/NavfnPlanner
+         tolerance: 0.05
+@@ -32,7 +32,7 @@ __NS__:
+         stateful: true
+       FollowPath:
+         plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
+-        desired_linear_vel: 0.10
++        desired_linear_vel: 0.25
+         lookahead_dist: 0.45
+         use_velocity_scaled_lookahead_dist: false
+         # Use the same moving speed range on curves, at doors and on final
+@@ -129,6 +129,16 @@ __NS__:
+           inflation_radius: 0.80
+           cost_scaling_factor: 3.0
+
++  behavior_server:
++    ros__parameters:
++      global_frame: odom
++      robot_base_frame: base_link
++      transform_tolerance: 0.30
++      cycle_frequency: 5.0
++      behavior_plugins: [wait]
++      wait:
++        plugin: nav2_behaviors/Wait
++
+   bt_navigator:
+     ros__parameters:
+       global_frame: map
+@@ -143,8 +153,13 @@ __NS__:
+         - nav2_follow_path_action_bt_node
+         - nav2_rate_controller_bt_node
+         - nav2_pipeline_sequence_bt_node
++        - nav2_recovery_node_bt_node
++        - nav2_clear_costmap_service_bt_node
++        - nav2_round_robin_node_bt_node
++        - nav2_goal_updated_condition_bt_node
++        - nav2_wait_action_bt_node
+
+   lifecycle_manager:
+     ros__parameters:
+       autostart: true
+-      node_names: [planner_server, controller_server, bt_navigator]
++      node_names: [planner_server, controller_server, behavior_server, bt_navigator]
+diff --git a/scripts/go2/explore/navigate.xml b/scripts/go2/explore/navigate.xml
+index 15be641..be14c6e 100644
+--- a/scripts/go2/explore/navigate.xml
++++ b/scripts/go2/explore/navigate.xml
+@@ -1,11 +1,28 @@
+-&lt;!-- Recover by selecting a different frontier after the supervised stop. --&gt;
+-&lt;root main_tree_to_execute=&quot;Explore&quot;&gt;
+-  &lt;BehaviorTree ID=&quot;Explore&quot;&gt;
+-    &lt;PipelineSequence&gt;
+-      &lt;RateController hz=&quot;1.0&quot;&gt;
+-        &lt;ComputePathToPose goal=&quot;{goal}&quot; path=&quot;{path}&quot; planner_id=&quot;GridBased&quot;/&gt;
+-      &lt;/RateController&gt;
+-      &lt;FollowPath path=&quot;{path}&quot; controller_id=&quot;FollowPath&quot; goal_checker_id=&quot;arrival&quot;/&gt;
+-    &lt;/PipelineSequence&gt;
++&lt;root main_tree_to_execute=&quot;MainTree&quot;&gt;
++  &lt;BehaviorTree ID=&quot;MainTree&quot;&gt;
++    &lt;RecoveryNode number_of_retries=&quot;1&quot; name=&quot;NavigateRecovery&quot;&gt;
++      &lt;PipelineSequence name=&quot;NavigateWithReplanning&quot;&gt;
++        &lt;RateController hz=&quot;2.0&quot;&gt;
++          &lt;RecoveryNode number_of_retries=&quot;1&quot; name=&quot;ComputePathToPose&quot;&gt;
++            &lt;ComputePathToPose goal=&quot;{goal}&quot; path=&quot;{path}&quot; planner_id=&quot;GridBased&quot;/&gt;
++            &lt;ClearEntireCostmap name=&quot;ClearGlobalCostmap&quot; service_name=&quot;global_costmap/clear_entirely_global_costmap&quot;/&gt;
++          &lt;/RecoveryNode&gt;
++        &lt;/RateController&gt;
++        &lt;RecoveryNode number_of_retries=&quot;1&quot; name=&quot;FollowPath&quot;&gt;
++          &lt;FollowPath path=&quot;{path}&quot; controller_id=&quot;FollowPath&quot; goal_checker_id=&quot;arrival&quot;/&gt;
++          &lt;ClearEntireCostmap name=&quot;ClearLocalCostmap&quot; service_name=&quot;local_costmap/clear_entirely_local_costmap&quot;/&gt;
++        &lt;/RecoveryNode&gt;
++      &lt;/PipelineSequence&gt;
++      &lt;ReactiveFallback name=&quot;SafeRecoveryFallback&quot;&gt;
++        &lt;GoalUpdated/&gt;
++        &lt;RoundRobin name=&quot;SafeRecoveryActions&quot;&gt;
++          &lt;Sequence name=&quot;ClearBothCostmaps&quot;&gt;
++            &lt;ClearEntireCostmap name=&quot;ClearLocalCostmapRecovery&quot; service_name=&quot;local_costmap/clear_entirely_local_costmap&quot;/&gt;
++            &lt;ClearEntireCostmap name=&quot;ClearGlobalCostmapRecovery&quot; service_name=&quot;global_costmap/clear_entirely_global_costmap&quot;/&gt;
++          &lt;/Sequence&gt;
++          &lt;Wait wait_duration=&quot;2.0&quot;/&gt;
++        &lt;/RoundRobin&gt;
++      &lt;/ReactiveFallback&gt;
++    &lt;/RecoveryNode&gt;
+   &lt;/BehaviorTree&gt;
+ &lt;/root&gt;
+diff --git a/tests/go2_nav2_e2e.py b/tests/go2_nav2_e2e.py
+index df836e2..267dfca 100644
+--- a/tests/go2_nav2_e2e.py
++++ b/tests/go2_nav2_e2e.py
+@@ -104,7 +104,7 @@ class Room:
+             self.receipt = dict(stopped=True)
+
+     def send(self, v, w):
+-        assert 0 &lt;= v &lt;= .12 and abs(w) &lt;= .25
++        assert 0 &lt;= v &lt;= .25 and abs(w) &lt;= .40
+         if self.veto:
+             raise Obstructed(&quot;simulated veto&quot;)
+         self.moves += 1
+</pre></details><details><summary>查看两轮实机事件的关键字段</summary><pre>{&quot;event&quot;: &quot;exploration_started&quot;, &quot;timestamp_ns&quot;: 1797430186444643714, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;strategy&quot;: &quot;frontier_greedy&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430189761535174, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;pose&quot;: [2.1179990201447234, 0.08861594035226904, -0.028987336225477778], &quot;area_m2&quot;: 26.090000777542596, &quot;frontiers&quot;: 20, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.6815215269028092, -5.045724375627474], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430200067635598, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;goal&quot;: [1.6815215269028092, -5.045724375627474, -1.6555970015506871], &quot;pose&quot;: [2.1029898773541342, 0.12578640309324682, -1.3598239066470454], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 114, &quot;delta_xy_m_yaw_rad&quot;: [-0.0075490033354554, 0.05531099644117906, -1.3177261485647087], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;机身即将扫过占据格或未观测区域&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430202878246003, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;pose&quot;: [2.1026526761147486, 0.1266404739873211, -1.3576066164785996], &quot;area_m2&quot;: 48.40250144250692, &quot;frontiers&quot;: 33, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [-0.5098160936911014, -0.10538219221612397], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797430205554998189, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;点云采集时间落后于里程计&quot;}
+{&quot;event&quot;: &quot;exploration_started&quot;, &quot;timestamp_ns&quot;: 1797430256685343009, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;strategy&quot;: &quot;mrtsp&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430260387283844, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.111073279388903, 0.1390669206765624, -1.3558757468753455], &quot;area_m2&quot;: 37.040001103878026, &quot;frontiers&quot;: 23, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [2.098616360993468, -5.3900040361711845], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430276178915088, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;goal&quot;: [2.098616360993468, -5.3900040361711845, -1.1692157866860171], &quot;pose&quot;: [2.1624308385806383, -0.6121960583383292, -1.6662129065154336], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 194, &quot;delta_xy_m_yaw_rad&quot;: [0.7512110357713445, -0.09345572858899878, -0.3004681512098637], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;该方向无有效回波，需要现场检查盲区&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430279030390710, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.162737452000264, -0.6101311635188885, -1.6607633985121137], &quot;area_m2&quot;: 51.32500152960421, &quot;frontiers&quot;: 25, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.2986163490725389, -6.207114859199002], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430283658835530, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;goal&quot;: [1.2986163490725389, -6.207114859199002, -2.827654440253252], &quot;pose&quot;: [2.1688957370008075, -0.6116704655905071, -1.6805945132904627], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 3, &quot;delta_xy_m_yaw_rad&quot;: [0.0052385273267978715, 0.009213031371259261, -0.005614900414117052], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;该方向无有效回波，需要现场检查盲区&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430286363362878, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.169318679027077, -0.6098417596179873, -1.683001432117209], &quot;area_m2&quot;: 53.31250158883633, &quot;frontiers&quot;: 29, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.6986163550330033, -2.4183577005808274], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797430288759915187, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;点云采集时间落后于里程计&quot;}</pre></details><p><a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/controller.py">Explore 控制循环</a>　·　<a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/CAPABILITY.md">调用参数</a>　·　<a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/soma.py">足迹换算</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/robonix_manifest.yaml">机器人清单</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/config/nav2_params_go2.yaml">Nav2 参考配置</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/config/navigate.xml">恢复树</a></p><footer>2026 年 12 月 16 日 · 上海时间　｜　实机基线 0246ad6　｜　上游 Explore e30faa7　｜　参考机器人配置 5b680d7<br>本页可离线打开。实机数据属于修改前的两次任务，修改后的物理运动尚未复测。未执行数据集校验。</footer></main><script>
+const q = document.querySelector('#q'), groups=[...document.querySelectorAll('.group')];
+for(const row of document.querySelectorAll('.diff tbody tr'))[...row.cells].forEach((td,i)=>td.dataset.label=['','上游','实机版','本次','源码'][i]);
+if(q){let mode='全部'; const btns=[...document.querySelectorAll('button[data-filter]')];
+function update(){let n=0;for(const group of groups){let visible=0;for(const r of group.querySelectorAll('tbody tr')){r.hidden=!r.textContent.toLowerCase().includes(q.value.toLowerCase().trim()) || (mode!=='全部' && !r.cells[3].textContent.startsWith(mode)); if(!r.hidden)visible++}group.hidden=!visible;n+=visible}
+document.querySelector('#count').textContent='显示 '+n+' 项';btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.filter===mode))}
+q.oninput=update;btns.forEach(b=>b.onclick=()=>{mode=b.dataset.filter;update()});update()}
+</script></body></html>

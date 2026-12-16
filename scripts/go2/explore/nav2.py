@@ -7,11 +7,13 @@ import subprocess
 import tempfile
 import time
 
-from ..control.guard import Obstructed
+from ..control.guard import TRACK_ACCEL_V, TRACK_ACCEL_W, TRACK_MAX_V, TRACK_MAX_W, Obstructed
+from ..control.state import StaleCloud
 from .slam import StaleMap
 
 SERVERS = (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server"),
-           ("nav2_bt_navigator", "bt_navigator"), ("nav2_lifecycle_manager", "lifecycle_manager"))
+           ("nav2_behaviors", "behavior_server"), ("nav2_bt_navigator", "bt_navigator"),
+           ("nav2_lifecycle_manager", "lifecycle_manager"))
 
 
 def preload_types():
@@ -42,14 +44,14 @@ def check_install():
         raise RuntimeError(f"未找到完整的 Humble Nav2 环境，请检查 ros-humble-navigation2 和 ROS 环境。{exc}") from exc
 
 
-def velocity(msg):
+def velocity(msg, max_speed=TRACK_MAX_V):
     x, w = msg.linear.x, msg.angular.z
-    if (not math.isfinite(x) or not math.isfinite(w) or not 0 <= x <= .12
+    if (not math.isfinite(x) or not math.isfinite(w) or not 0 <= x <= TRACK_MAX_V
             or any(v != 0 for v in (msg.linear.y, msg.linear.z, msg.angular.x, msg.angular.y))):
         raise RuntimeError("Nav2 输出了无效或不支持的速度")
     # Pure pursuit can exceed the yaw limit on tight curves. Scale both
     # components so the curvature and the checked trajectory are preserved.
-    ratio = max(1., abs(w) / .25)
+    ratio = max(1., abs(w) / TRACK_MAX_W, x / max_speed)
     return x / ratio, w / ratio
 
 
@@ -64,8 +66,34 @@ def pivot_command(command, previous, dt):
     if v or not w:
         return command
     start = abs(previous) if previous*w > 0 else 0.
-    limit = start + .8 * min(.05, max(0., dt))
+    limit = start + TRACK_ACCEL_W * min(.05, max(0., dt))
     return v, math.copysign(min(abs(w), limit), w)
+
+
+def ramp(command, previous, dt):
+    """Scale a curve as a unit. A stop or speed reduction is immediate."""
+    v, w = command
+    if not v:
+        return pivot_command(command, previous[1], dt)
+    dt = max(0., min(.05, dt))
+    limit = previous[0] + TRACK_ACCEL_V*dt
+    angular = (abs(previous[1]) if w*previous[1] > 0 else 0.) + TRACK_ACCEL_W*dt
+    factor = min(1., limit/v, angular/abs(w) if w else 1.)
+    return v*factor, w*factor
+
+
+def parameters(folder, ns, max_speed):
+    import yaml
+
+    if not 0 < max_speed <= TRACK_MAX_V:
+        raise ValueError("探索速度上限无效")
+    config = yaml.safe_load((folder/"nav2.yaml").read_text().replace("__NS__", ns)
+                            .replace("__TREE__", str(folder/"navigate.xml")))
+    follower = config[ns]["controller_server"]["ros__parameters"]["FollowPath"]
+    follower["desired_linear_vel"] = max_speed
+    for key in ("min_approach_linear_velocity", "regulated_linear_scaling_min_speed"):
+        follower[key] = min(max_speed, follower[key])
+    return yaml.safe_dump(config, sort_keys=False)
 
 
 def _stop(processes):
@@ -97,8 +125,8 @@ def launch_nav2(runtime):
     with ExitStack() as stack:
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="go2-nav-")))
         params = scratch / "nav2.yaml"
-        params.write_text((folder / "nav2.yaml").read_text().replace("__NS__", ns)
-                          .replace("__TREE__", str(folder / "navigate.xml")))
+        speed = getattr(getattr(runtime, "args", None), "max_speed", TRACK_MAX_V)
+        params.write_text(parameters(folder, ns, speed))
         processes = []
         stack.callback(_stop, processes)
         topic = ns + "/tracking_velocity"
@@ -106,10 +134,11 @@ def launch_nav2(runtime):
             raise RuntimeError("私有导航速度话题已占用")
         for package, name in SERVERS:
             program = Path(get_package_prefix(package)) / "lib" / package / name
+            output = topic if name == "controller_server" else ns + "/unused_velocity"
             args = [str(program), "--ros-args", "--params-file", str(params),
                     "-r", "__ns:=" + ns, "-r", "/tf:=" + ns + "/tf",
                     "-r", "/tf_static:=" + ns + "/tf_static",
-                    "-r", "cmd_vel:=" + topic, "-r", "/cmd_vel:=" + topic,
+                    "-r", "cmd_vel:=" + output, "-r", "/cmd_vel:=" + output,
                     "--log-level", "warn"]
             processes.append(subprocess.Popen(args, stdin=subprocess.DEVNULL))
         client = ActionClient(node, NavigateToPose, ns + "/navigate_to_pose")
@@ -142,6 +171,7 @@ class Navigator:
         self.enabled = False
         self.costmap = None
         self.planner = None
+        self.max_speed = getattr(getattr(runtime, "args", None), "max_speed", TRACK_MAX_V)
 
     def path_length(self, goal):
         """Probe the same NavFn planner without arming SDK2 or publishing Twist.
@@ -214,7 +244,7 @@ class Navigator:
 
     def receive(self, msg):
         if self.enabled:
-            self.pending = (time.monotonic(), velocity(msg))
+            self.pending = (time.monotonic(), velocity(msg, self.max_speed))
 
     def tick(self):
         self.rt.tick()
@@ -237,8 +267,8 @@ class Navigator:
         self.pending = None
         self.enabled = True
         first_by = time.monotonic() + 3.
-        last = None
-        pivot = 0.
+        last = last_packet = None
+        previous = (0., 0.)
         try:
             while not result.done():
                 self.tick()
@@ -249,23 +279,36 @@ class Navigator:
                 now = time.monotonic()
                 if now >= deadline or (last is None and now >= first_by):
                     return "timeout", "Nav2 未按时下发速度或到达目标"
-                if last is not None and now-last > .18:
-                    raise RuntimeError("Nav2 速度流中断")
-                if not self.pending:
+                # A stopped controller can be silent while the BT clears a
+                # costmap or waits. Only send STOP packets in that gap. Never
+                # carry a nonzero command across the SDK watchdog.
+                if last is not None:
+                    if now-last > .18 and previous != (0., 0.):
+                        raise RuntimeError("Nav2 速度流中断")
+                    if now-last > 3.:
+                        return "timeout", "Nav2 恢复后未重新下发速度"
+                if self.pending:
+                    stamp, command = self.pending
+                    self.pending = None
+                    dt = .05 if last is None else stamp-last
+                    last = stamp
+                elif last is not None and previous == (0., 0.) and now-last_packet >= .08:
+                    # Keep the last real sample's timestamp for the recovery
+                    # deadline. A coverage timeout here also ends just this leg.
+                    stamp, command, dt = now, (0., 0.), 0.
+                else:
                     continue
-                stamp, command = self.pending
-                self.pending = None
                 if now-stamp > .1 or self.publisher_id() != self.publisher:
                     raise RuntimeError("过期或非独占的 Nav2 指令")
                 try:
-                    v, w = pivot_command(command, pivot, .05 if last is None else stamp-last)
-                    stream.send(v, w)
-                    pivot = w if not v else 0.
+                    v, w = ramp(command, previous, dt)
+                    v, w = stream.send(v, w) or (v, w)
+                    previous = v, w
                 except Obstructed as exc:
                     if getattr(self.rt.slam, "_correction_fault", None):
                         return "relocalized", str(exc)
                     return "blocked", str(exc)
-                last = stamp
+                last_packet = stamp
             status = result.result().status
             if status == GoalStatus.STATUS_SUCCEEDED:
                 return "reached", ""
@@ -302,7 +345,7 @@ class Navigator:
                     result = handle.get_result_async()
                     try:
                         outcome, detail = self._follow(stream, result, time.monotonic()+timeout, goal)
-                    except StaleMap as exc:
+                    except (StaleMap, StaleCloud) as exc:
                         # Exit the stream first to obtain a verified SDK stop.
                         # Cancel Nav2 before choosing from a newly matched map.
                         outcome, detail = "relocalized", str(exc)

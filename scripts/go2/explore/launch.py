@@ -13,6 +13,7 @@ import sys
 import time
 
 from .. import record_control
+from ..control.guard import TRACK_MAX_V
 from ..control.session import EXPLORE_CANCEL
 
 
@@ -84,11 +85,16 @@ def add_options(parser):
     group.add_argument("--validate-dataset", action="store_true", help="全程探索导出后另行校验数据集，默认跳过")
     group.add_argument("--explore-strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy",
                        help="全程选点策略，默认使用 Robonix 贪心前沿")
+    group.add_argument("--explore-max-speed", type=float, metavar="M/S",
+                       help="仅 --explore-all 设置前进速度上限，默认 0.25 m/s")
     group.add_argument("--explore-timeout", type=int, help="探索总秒数，全程默认 0 表示不限时，短测默认 90")
     group.add_argument("--observe-seconds", type=float, default=3., help="只观察时的采样秒数，另含保存耗时")
 
 
 def check_options(args):
+    if getattr(args, "explore_max_speed", None) is not None and (
+            not args.explore_all or not 0 < args.explore_max_speed <= TRACK_MAX_V):
+        raise ValueError("--explore-max-speed 需要 --explore-all 和 (0, 0.25] m/s 内的速度")
     if getattr(args, "validate_dataset", False) and not args.explore_all:
         raise ValueError("--validate-dataset 需要 --explore-all")
     if getattr(args, "mid360_extrinsics", None):
@@ -142,6 +148,7 @@ class Mapping:
                         "--session", session_id, "--generation", str(self.generation),
                         "--map", args.map_id, "--steps", str(args.explore_steps),
                         "--strategy", getattr(args, "explore_strategy", "frontier_greedy"),
+                        "--max-speed", str(getattr(args, "explore_max_speed", None) or TRACK_MAX_V),
                         "--timeout", str(args.explore_timeout), "--observe", str(args.observe_seconds)]
         if args.confirm_clear:
             self.command.append("--confirm-clear")

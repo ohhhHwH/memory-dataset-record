@@ -3,7 +3,7 @@
 from copy import copy
 import math
 
-from ..control.guard import HALF_LENGTH, HALF_WIDTH, MARGIN
+from ..control.guard import HALF_LENGTH, HALF_WIDTH, MARGIN, TRACK_MAX_V, TRACK_MAX_W
 from ..motion import MOTION_MIN_DISTANCE_M
 from .vendor import frontier, strategies
 from .vendor.controller import ExploreController
@@ -15,9 +15,9 @@ XY_GOAL_TOLERANCE_M = .12
 
 
 class Search(ExploreController):
-    def __init__(self, strategy="frontier_greedy"):
+    def __init__(self, strategy="frontier_greedy", *, max_speed=TRACK_MAX_V):
         super().__init__(strategy=strategies.validate(strategy), robot_radius_m=HALF_WIDTH + MARGIN,
-                         mrtsp={"vmax_m_s": .12, "wmax_rad_s": .25})
+                         mrtsp={"vmax_m_s": max_speed, "wmax_rad_s": TRACK_MAX_W})
 
     def visited_cells(self, grid):
         return self._visited_cells(grid, self.trail.copy())

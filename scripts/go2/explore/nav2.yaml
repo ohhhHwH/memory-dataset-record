@@ -3,7 +3,7 @@ __NS__:
   planner_server:
     ros__parameters:
       planner_plugins: [GridBased]
-      expected_planner_frequency: 1.0
+      expected_planner_frequency: 2.0
       GridBased:
         plugin: nav2_navfn_planner/NavfnPlanner
         tolerance: 0.05
@@ -32,7 +32,7 @@ __NS__:
         stateful: true
       FollowPath:
         plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-        desired_linear_vel: 0.10
+        desired_linear_vel: 0.25
         lookahead_dist: 0.45
         use_velocity_scaled_lookahead_dist: false
         # Use the same moving speed range on curves, at doors and on final
@@ -129,6 +129,16 @@ __NS__:
           inflation_radius: 0.80
           cost_scaling_factor: 3.0
 
+  behavior_server:
+    ros__parameters:
+      global_frame: odom
+      robot_base_frame: base_link
+      transform_tolerance: 0.30
+      cycle_frequency: 5.0
+      behavior_plugins: [wait]
+      wait:
+        plugin: nav2_behaviors/Wait
+
   bt_navigator:
     ros__parameters:
       global_frame: map
@@ -143,8 +153,13 @@ __NS__:
         - nav2_follow_path_action_bt_node
         - nav2_rate_controller_bt_node
         - nav2_pipeline_sequence_bt_node
+        - nav2_recovery_node_bt_node
+        - nav2_clear_costmap_service_bt_node
+        - nav2_round_robin_node_bt_node
+        - nav2_goal_updated_condition_bt_node
+        - nav2_wait_action_bt_node
 
   lifecycle_manager:
     ros__parameters:
       autostart: true
-      node_names: [planner_server, controller_server, bt_navigator]
+      node_names: [planner_server, controller_server, behavior_server, bt_navigator]

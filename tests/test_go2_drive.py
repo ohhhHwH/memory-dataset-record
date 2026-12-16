@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, Mock, patch
 from scripts.go2 import drive
 from scripts.go2.control import session
 from scripts.go2.control.guard import Pose, check_health, check_range, cloud_ranges, plan, progress
-from scripts.go2.control.state import Monitor, timestamp
+from scripts.go2.control.state import Monitor, StaleCloud, timestamp
 
 
 def pose(x=0, y=0, yaw=0):
@@ -185,6 +185,36 @@ class SessionTests(unittest.TestCase):
         self.s = drive.Session(m, Mock(), Mock(), Mock(), "mock")
         self.s.preflight, self.s.baseline = Mock(), set()
         self.moves = plan("round-trip", .06, 1.5)
+
+    def test_prepare_drains_queued_cloud_before_allowing_tracking(self, emit):
+        m = self.s.m
+        m.tracking, m.move_seen, m.stamps = [], False, {"cloud": 1}
+        m.validate.side_effect = [StaleCloud("lag"), StaleCloud("lag"), None]
+        stamps = iter((1, 1, 2))
+        self.s._poll = Mock(side_effect=lambda: m.stamps.update(cloud=next(stamps)))
+        self.s.tick()
+        self.assertEqual(self.s._poll.call_count, 3)
+        self.assertEqual(emit.call_args.kwargs["status"], "CLOUD_RESUMED")
+
+    def test_cloud_wait_does_not_mask_loss_cancel_motion_or_other_faults(self, emit):
+        m = self.s.m
+        m.tracking, m.move_seen, m.stamps = [], False, {"cloud": 1}
+        self.s._poll = Mock()
+        m.validate.side_effect = StaleCloud("lag")
+        with patch.object(session.time, "monotonic", side_effect=[0., .41]), self.assertRaises(StaleCloud):
+            self.s.tick()
+        self.s._poll.side_effect = [None, RuntimeError("取消")]
+        with self.assertRaisesRegex(RuntimeError, "取消"):
+            self.s.tick()
+        self.s._poll = Mock()
+        m.move_seen = True
+        with self.assertRaises(StaleCloud):
+            self.s.tick()
+        self.s._poll.assert_called_once()
+        m.move_seen = False
+        m.validate.side_effect = [StaleCloud("lag"), RuntimeError("接管")]
+        with self.assertRaisesRegex(RuntimeError, "接管"):
+            self.s.tick()
 
     def test_tracking_waits_for_settling_without_accepting_a_new_writer(self, emit):
         m = self.s.m

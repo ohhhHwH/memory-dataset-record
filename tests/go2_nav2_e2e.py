@@ -104,7 +104,7 @@ class Room:
             self.receipt = dict(stopped=True)
 
     def send(self, v, w):
-        assert 0 <= v <= .12 and abs(w) <= .25
+        assert 0 <= v <= .25 and abs(w) <= .40
         if self.veto:
             raise Obstructed("simulated veto")
         self.moves += 1

@@ -14,6 +14,7 @@ import time
 from .controller import explore
 from .launch import EVENTS, EXPLORE_ALL
 from .slam import Slam, StaleMap
+from ..control.guard import TRACK_MAX_V
 from ..control.session import EXPLORE_CANCEL
 
 
@@ -206,7 +207,7 @@ class Runtime:
         try:
             if self.args.steps == EXPLORE_ALL:
                 from .search import Search
-                self.search = Search(self.args.strategy)
+                self.search = Search(self.args.strategy, max_speed=self.args.max_speed)
             if self.args.steps == EXPLORE_ALL and self.args.confirm_clear:
                 self.slam.confirmed_odom = self.slam._odom
                 from .mission import navigate_frontiers
@@ -234,13 +235,14 @@ def main():
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
+    parser.add_argument("--max-speed", type=float, default=TRACK_MAX_V)
     parser.add_argument("--timeout", type=int, required=True)
     parser.add_argument("--observe", type=float, required=True)
     parser.add_argument("--confirm-clear", action="store_true")
     parser.add_argument("--stop-fd", type=int)
     parser.add_argument("--mid360-fd", type=int)
     args = parser.parse_args()
-    if (not EXPLORE_ALL <= args.steps <= 50
+    if (not 0 < args.max_speed <= TRACK_MAX_V or not EXPLORE_ALL <= args.steps <= 50
             or (args.steps != EXPLORE_ALL and bool(args.steps) != args.confirm_clear)
             or (args.stop_fd is not None) != args.confirm_clear
             or args.parent != os.getppid() or args.timeout < (0 if args.steps == EXPLORE_ALL else 1)):

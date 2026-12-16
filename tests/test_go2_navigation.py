@@ -21,6 +21,106 @@ def twist(v, w, lateral=0.):
 
 
 class Bridge(unittest.TestCase):
+    def test_speed_request_reaches_controller_and_ramp_without_raising_low_limits(self):
+        from pathlib import Path
+        import yaml
+
+        folder = Path(nav2.__file__).parent
+        for v in (.25, .18, .075):
+            params = yaml.safe_load(nav2.parameters(folder, "/go2", v))
+            follow = params["/go2"]["controller_server"]["ros__parameters"]["FollowPath"]
+            self.assertEqual(follow["desired_linear_vel"], v)
+            self.assertLessEqual(follow["min_approach_linear_velocity"], v)
+            self.assertLessEqual(follow["regulated_linear_scaling_min_speed"], v)
+            self.assertAlmostEqual(nav2.velocity(twist(.25, 0.), v)[0], v)
+        cmd = (.25, .4)
+        actual = (0., 0.)
+        for i in range(20):
+            new = nav2.ramp(cmd, actual, .05)
+            self.assertLessEqual(new[0]-actual[0], .015001)
+            self.assertLessEqual(new[1]-actual[1], .040001)
+            self.assertAlmostEqual(new[1]/new[0], 1.6)
+            actual = new
+        self.assertEqual(actual, cmd)
+        self.assertEqual(nav2.ramp((0., 0.), actual, .05), (0., 0.))
+        self.assertEqual(mission.goal_budget({"reason": "frontier", "path_m": 10.}, (0., 0.)), 70.)
+
+    @unittest.skipUnless(find_spec("action_msgs"), "needs ROS action types")
+    def test_nav_recovery_silence_keeps_only_a_stopped_stream(self):
+        from action_msgs.msg import GoalStatus
+        for moving in (False, True):
+            nav = nav2.Navigator(NS(), None, [], "/test")
+            nav.publisher_id = lambda: nav.publisher
+            result, stream = Mock(), Mock()
+            result.result.return_value.status = GoalStatus.STATUS_SUCCEEDED
+            result.done.side_effect = lambda: index == 6
+            stream.send.side_effect = lambda v, w: (v, w)
+            index = 0
+            def tick():
+                nonlocal index
+                index += 1
+                if index in (1, 5):
+                    nav.receive(twist(.1 if moving or index == 5 else 0., 0.))
+            nav.tick = tick
+            with patch.object(nav2.time, "monotonic", side_effect=lambda: index*.10):
+                if moving:
+                    with self.assertRaisesRegex(RuntimeError, "速度流中断"):
+                        nav._follow(stream, result, 10., [0., 0., 0.])
+                    stream.send.assert_called_once()
+                else:
+                    self.assertEqual(nav._follow(stream, result, 10., [0., 0., 0.])[0], "reached")
+                    calls = stream.send.call_args_list
+                    self.assertEqual(len(calls), 5)
+                    self.assertTrue(all(c.args == (0., 0.) for c in calls[:-1]))
+                    self.assertAlmostEqual(calls[-1].args[0], .015)
+
+    @unittest.skipUnless(find_spec("action_msgs"), "needs ROS action types")
+    def test_missing_coverage_during_nav_silence_only_blocks_one_leg(self):
+        from scripts.go2.control.guard import Unobserved
+
+        nav = nav2.Navigator(NS(slam=NS()), None, [], "/test")
+        nav.publisher_id = lambda: nav.publisher
+        stream, result = Mock(), Mock()
+        stream.send.side_effect = [(0., 0.), Unobserved("no ray")]
+        result.done.return_value = False
+        def receive_once():
+            nav.receive(twist(.1, 0.))
+            nav.tick = lambda: None
+        nav.tick = receive_once
+        with patch.object(nav2.time, "monotonic", side_effect=[0., .1, .1, .2]):
+            self.assertEqual(nav._follow(stream, result, 10., [0., 0., 0.]), ("blocked", "no ray"))
+        stream.send.assert_called_with(0., 0.)
+
+    def test_missing_ray_holds_stop_until_confirmed_and_rechecks_current_command(self):
+        s, rt, channel = Mock(), Mock(), Mock()
+        m = s.m
+        m.pose = Pose(0., 0., 0., 0., 0.)
+        m.stop_count, m.tracking, m.writers.return_value = 1, deque(), {42}
+        m.ranges.return_value = {"forward": 2.}
+        stream = TrackingStream(rt, s, channel, {42})
+        stream.send(.1, 0.)
+        m.tracking.clear()
+        m.ranges.return_value["forward"] = math.inf
+        self.assertEqual(stream.send(.1, 0.), (0., 0.))
+        self.assertEqual(stream.stops, 2)
+        m.ranges.return_value["forward"] = 2.
+        m.stopped.return_value = True
+        self.assertEqual(stream.send(.1, 0.), (0., 0.))  # StopMove still outstanding
+        m.stop_count += 1
+        m.stopped.return_value = False
+        self.assertEqual(stream.send(.1, 0.), (0., 0.))
+        m.stopped.return_value = True
+        self.assertEqual(stream.send(.09, .02), (.09, .02))
+        self.assertEqual(stream.commands, 2)
+        self.assertEqual(stream.coverage_stops, 1)
+        for call in channel.send.call_args_list[1:-1]:
+            self.assertEqual(struct.unpack("=Qff", call.args[0])[1:], (0., 0.))
+        m.ranges.return_value["forward"] = math.inf
+        stream.send(.1, 0.)
+        stream.waiting_since -= 2.
+        with self.assertRaisesRegex(Obstructed, "未恢复"):
+            stream.send(.1, 0.)
+
     def test_stale_slam_waits_only_when_disarmed_and_requires_new_grid(self):
         from scripts.go2.explore.worker import Runtime
         from scripts.go2.explore.slam import StaleMap
@@ -141,8 +241,8 @@ class Bridge(unittest.TestCase):
         rt._recover_map.assert_called_once()
 
     def test_preserves_curvature_and_refuses_unsafe_velocity(self):
-        self.assertEqual(nav2.velocity(twist(.10, -.5)), (.05, -.25))
-        for command in (twist(-.01, 0.), twist(.13, 0.), twist(.1, math.nan),
+        self.assertEqual(nav2.velocity(twist(.25, -.5)), (.2, -.4))
+        for command in (twist(-.01, 0.), twist(.251, 0.), twist(.1, math.nan),
                         twist(.10, 0., .001), twist(0., math.inf)):
             with self.assertRaises(RuntimeError):
                 nav2.velocity(command)

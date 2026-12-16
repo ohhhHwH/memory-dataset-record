@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 import struct
 
-from .self_filter import LIDAR_X, body_mask
+from .self_filter import LIDAR_X, body_mask, cloud_xyz
 
 
 AXES = {
@@ -17,6 +17,11 @@ PAIRS = {"round-trip": ("forward", "backward"), "turn-pair": ("turn-left", "turn
 HALF_LENGTH, HALF_WIDTH, MARGIN = .40, .25, .05
 TURN_DRIFT_M = .035
 TURN_RADIUS_M = math.ceil((math.hypot(HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN) + TURN_DRIFT_M) * 100) / 100
+# Robonix GO2 chassis envelope. Standalone short actions use plan() below.
+TRACK_MAX_V = .25
+TRACK_MAX_W = .40
+TRACK_ACCEL_V = .30
+TRACK_ACCEL_W = .80
 FORWARD_LIMIT_M = .72
 CORRIDOR_HALF_WIDTH_M = .36
 
@@ -82,58 +87,48 @@ def progress(origin, pose, action):
 
 def cloud_ranges(msg, floor=(), *, nearby=None):
     """Nearest non-floor returns in each short swept corridor, in base_link."""
-    if (msg.header.frame_id != "base_link" or msg.height != 1 or msg.is_bigendian
-            or msg.point_step < 12 or len(msg.data) < msg.width*msg.point_step
-            or [(f.name, f.offset, f.datatype) for f in msg.fields[:3]]
-            != [("x", 0, 7), ("y", 4, 7), ("z", 8, 7)]):
+    import numpy as np
+
+    # The mapping and control subscriptions share one executor. Keep both
+    # callbacks short without dropping near points or changing threshold math.
+    xyz = cloud_xyz(msg)
+    if xyz is None:
         raise RuntimeError("cloud_base 格式或坐标系异常")
-    front = back = left = right = radius = math.inf
-    center = math.inf
-    crossed_left = crossed_right = False
-    valid = 0
-    for i in range(0, msg.width*msg.point_step, msg.point_step):
-        x, y, z = struct.unpack_from("<fff", msg.data, i)
-        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
-            continue
-        if body_mask(x, y, z):
-            continue
-        valid += 1
-        if not -.21 < z < .45:
-            continue
-        if floor and i // msg.point_step in floor:
-            continue
-        if nearby is not None and abs(x) < .75 and abs(y) < .75:
-            nearby.append((x, y))
-        radius = min(radius, math.hypot(x, y))
-        if abs(y) < CORRIDOR_HALF_WIDTH_M:
-            if x > 0:
-                front = min(front, x)
-            else:
-                back = min(back, -x)
-        # In an open corridor the distant endpoints may all lie outside
-        # the strip. Check where each measured ray crossed its front edge.
-        # Require the centre cell and both outer thirds in the same scan.
-        if math.isinf(front) and x >= FORWARD_LIMIT_M and (x-LIDAR_X)**2+y*y+z*z <= 12.**2:
-            crossing = y * (FORWARD_LIMIT_M-LIDAR_X) / (x-LIDAR_X)
-            if abs(crossing) <= .025:
-                center = min(center, x)
-            elif CORRIDOR_HALF_WIDTH_M/3 < abs(crossing) < CORRIDOR_HALF_WIDTH_M:
-                crossed_left |= crossing > 0
-                crossed_right |= crossing < 0
-        if abs(x) < .51:
-            if y > 0:
-                left = min(left, y)
-            else:
-                right = min(right, -y)
-    if valid < 30:
+    x, y, z = xyz.astype(np.float64).T
+    valid = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & ~body_mask(x, y, z)
+    if np.count_nonzero(valid) < 30:
         raise RuntimeError("有效机身点云不足")
-    if math.isinf(front) and crossed_left and crossed_right:
-        front = center
+    valid &= (z > -.21) & (z < .45)
+    if floor:
+        valid[np.fromiter(floor, dtype=np.intp)] = False
+    x, y, z = x[valid], y[valid], z[valid]
+    if nearby is not None:
+        close = (np.abs(x) < .75) & (np.abs(y) < .75)
+        nearby.extend(zip(x[close].tolist(), y[close].tolist()))
+    radius = float(np.min(np.hypot(x, y), initial=np.inf))
+    longitudinal = x[np.abs(y) < CORRIDOR_HALF_WIDTH_M]
+    lateral = y[np.abs(x) < .51]
+    front = float(np.min(longitudinal[longitudinal > 0], initial=np.inf))
+    back = float(np.min(-longitudinal[longitudinal <= 0], initial=np.inf))
+    left = float(np.min(lateral[lateral > 0], initial=np.inf))
+    right = float(np.min(-lateral[lateral <= 0], initial=np.inf))
+    if math.isinf(front):
+        # Distant rays can cross the front plane before ending outside the
+        # strip. Retain the same-scan centre and both outer thirds rule.
+        rays = (x >= FORWARD_LIMIT_M) & ((x-LIDAR_X)**2+y*y+z*z <= 12.**2)
+        crossing = y[rays] * (FORWARD_LIMIT_M-LIDAR_X) / (x[rays]-LIDAR_X)
+        side = crossing[np.abs(crossing) < CORRIDOR_HALF_WIDTH_M]
+        if np.any(side > CORRIDOR_HALF_WIDTH_M/3) and np.any(side < -CORRIDOR_HALF_WIDTH_M/3):
+            front = float(np.min(x[rays][np.abs(crossing) <= .025], initial=np.inf))
     return dict(zip(AXES, (front, back, left, right, radius, radius)))
 
 
 class Obstructed(RuntimeError):
     """A live, valid measurement vetoed this direction."""
+
+
+class Unobserved(Obstructed):
+    """No ray in the requested direction, distinct from a measured obstacle."""
 
 
 def tracking_action(v, w):
@@ -210,7 +205,7 @@ def check_arc(points, v, w):
 def check_range(ranges, action, *, operator_clear=False):
     # Never infer that the rear blind spot is free from an absent return.
     if ranges[action] == math.inf and not operator_clear:
-        raise Obstructed("该方向无有效回波，需要现场检查盲区")
+        raise Unobserved(f"{action} 方向无有效回波，需要现场检查盲区")
     if math.isnan(ranges[action]):
         raise RuntimeError("近场距离无效")
     limit = (FORWARD_LIMIT_M if action in ("forward", "backward") else

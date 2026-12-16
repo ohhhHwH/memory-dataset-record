@@ -179,7 +179,7 @@ const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves) {
       std::memcpy(&m.x, packet + 8, 4);
       std::memcpy(&m.yaw, packet + 12, 4);
       if (!std::isfinite(m.x) || !std::isfinite(m.yaw) ||
-          m.x < 0 || m.x > 0.12f || std::abs(m.yaw) > 0.25f)
+          m.x < 0 || m.x > 0.25f || std::abs(m.yaw) > 0.40f)
         return "invalid tracking velocity";
     } else if (!decimal(data, stamp)) {
       return "invalid heartbeat";

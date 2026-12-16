@@ -14,6 +14,10 @@ def timestamp(stamp):
     return stamp.sec * 10**9 + stamp.nanosec
 
 
+class StaleCloud(RuntimeError):
+    """Odometry advanced before the executor delivered the next sweep."""
+
+
 class Monitor:
     def __init__(self, node, deploy, stop_only=False, operator_clear=False):
         import yaml
@@ -171,13 +175,16 @@ class Monitor:
 
     def validate(self, action=None):
         now = time.monotonic()
-        for k, timeout in (("odom", .15), ("sport", .15), ("low", .2), ("cloud", .25)):
+        for k, timeout in (("odom", .15), ("sport", .15), ("low", .2)):
             if now - self.arrivals.get(k, -math.inf) > timeout:
                 raise RuntimeError(f"{k} 缺失或过期")
-        if self.stamps["odom"] - self.stamps["cloud"] > 250_000_000:
-            raise RuntimeError("点云采集时间落后于里程计")
         if self.interference:
             raise RuntimeError("检测到其他运动请求")
+        if now - self.arrivals.get("cloud", -math.inf) > .25:
+            raise StaleCloud("cloud 缺失或过期")
+        lag = self.stamps["odom"] - self.stamps["cloud"]
+        if lag > 250_000_000:
+            raise StaleCloud(f"点云采集时间落后于里程计 {lag / 1e6:.1f} ms")
         check_health(self.sport, self.low, self.modes, self.markers)
         if action:
             check_range(self.ranges(), action, operator_clear=self.operator_clear)

@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from .guard import AXES, PAIRS, check_range, progress
+from .state import StaleCloud
 from .vision import estimate_motion
 
 WORKER = Path(__file__).resolve().parents[3] / "build/go2/go2_sport_worker"
@@ -61,16 +62,44 @@ class Session:
     def interrupt(self, *_):
         self.abort = True
 
-    def tick(self, action=None):
+    def _poll(self):
         self.spin()
         if os.environ.get("GO2_RECORDER_PID") not in (None, str(os.getppid())):
             raise RuntimeError("录制进程已退出")
         if self.abort or select.select([self.cancel], [], [], 0)[0]:
             raise RuntimeError("收到停车请求")
-        if not self.m.stop_only:
-            self.m.validate(action)
         if self.camera:
             self.camera.fresh()
+
+    def tick(self, action=None, *, parked=False):
+        self._poll()
+        if self.m.stop_only:
+            return
+        try:
+            self.m.validate(action)
+        except StaleCloud as exc:
+            # spin_once dispatches one callback. Odometry can be current while
+            # the next cloud is still queued during SDK discovery/ClassicWalk.
+            # Never spin here with a Move in flight or repeat a velocity.
+            m = self.m
+            preparing = m.tracking is not None and not m.move_seen and not m.tracking
+            if action is not None or not (parked or preparing) or not m.pose.idle:
+                raise
+            previous = m.stamps.get("cloud", 0)
+            deadline = time.monotonic() + .4
+            emit(status="WAIT_CLOUD", detail=str(exc))
+            while time.monotonic() < deadline:
+                self._poll()
+                if not m.pose.idle or (not parked and (m.move_seen or m.tracking)):
+                    raise RuntimeError("等待点云期间底盘状态变化") from exc
+                try:
+                    m.validate()
+                except StaleCloud:
+                    continue
+                if m.stamps["cloud"] > previous:
+                    emit(status="CLOUD_RESUMED", stamp_ns=m.stamps["cloud"])
+                    return
+            raise
 
     def preflight(self, action):
         deadline = time.monotonic() + 1.6

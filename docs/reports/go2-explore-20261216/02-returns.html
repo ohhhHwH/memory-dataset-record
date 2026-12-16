@@ -1,0 +1,410 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>前向回波暂缺被记为目标失败</title><style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;background:#f2f5f6;color:#172e3c;font:16px/1.68 system-ui,"Noto Sans CJK SC",sans-serif}
+main,header>div,nav>div{width:min(1200px,94%);margin:auto}header{background:#0d2635;color:white;border-top:6px solid #24be9a}
+header>div{padding:32px 0 34px}header p{max-width:920px;color:#d0e5ec;font-size:17px}
+h1,h2,h3,strong{font-weight:700;line-height:1.35}h1{font-size:clamp(27px,4vw,44px);margin:15px 0}h2{margin-top:39px;font-size:24px;letter-spacing:-.02em}
+h3{font-size:18px;margin:23px 0 8px}p{margin:10px 0}code,pre,.mono,.eyebrow{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+.eyebrow{font-size:13px;color:#89e6d3;letter-spacing:.08em}a{color:#00685f;text-underline-offset:4px}
+nav{background:#fff;position:sticky;top:0;z-index:4;border-bottom:1px solid #c3d1d5}
+nav>div{display:flex;align-items:center;gap:18px;overflow:auto;white-space:nowrap;padding:11px 2px}nav a{text-decoration:none;font-size:14px;font-weight:600}
+button,input{font:inherit;font-size:14px;background:#fff;border:1px solid #a9bfc4;border-radius:6px;padding:9px 13px;color:#143346}
+button{cursor:pointer}button[aria-pressed=true]{background:#0d605a;color:white}input{min-width:0;max-width:100%}
+main{padding:15px 0 44px}.metrics,.pair,.links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:12px;margin:20px 0}
+.metrics>div,.card,details,figure,.links>a{padding:18px;background:#fff;border:1px solid #d2dfe2;border-radius:9px;min-width:0}
+.metrics strong{font-size:26px;color:#00685f;display:block;font-variant-numeric:tabular-nums}
+.metrics span,figcaption,.small,footer{color:#506876;font-size:14px}.lead{font-size:18px;max-width:1030px}
+.tag{display:inline-block;font-size:13px;font-weight:600;background:#d9f4ed;color:#006454;padding:4px 10px;border-radius:4px;margin:0 8px 6px 0}.warn{background:#ffe8ca;color:#834312}
+.note{border-left:4px solid #c07d24;padding:14px 18px;background:#fff7ed;color:#713f0e;margin:18px 0}
+.tbl{overflow:auto;background:white;border-radius:8px;border:1px solid #cddce0;margin:14px 0}
+table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:14px;line-height:1.6}
+td,th{padding:12px;vertical-align:top;border-bottom:1px solid #dce5e7;overflow-wrap:anywhere}
+th{color:#e2f4f6;background:#1c4355;font-size:13px}tr:nth-child(even){background:#f5f9fa}
+tr:last-child td{border-bottom:0}td:first-child{font-weight:650;color:#0b5856}
+.diff th:nth-child(1){width:16%}.diff th:nth-child(2){width:22%}.diff th:nth-child(3){width:20%}.diff th:nth-child(4){width:26%}.diff th:last-child{width:16%}
+.diff td:last-child,.params{font-family:ui-monospace,monospace;font-size:12px}.params th:first-child{width:37%}
+details{margin:13px 0}summary{cursor:pointer;font-weight:650}details details{padding:12px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.tools output{font-size:14px;margin-left:auto}
+pre{background:#102d3c;color:#e2f4f4;border-radius:7px;padding:16px;white-space:pre-wrap;font-size:13px;max-height:34em;overflow:auto}
+figure{margin:0;padding:16px}figcaption{margin-top:10px}svg{display:block;width:100%;height:auto}
+section.fix{margin-top:23px;padding-top:1px;border-top:1px solid #c5d5db}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr))}.card h3{margin-top:0}.links>a{text-decoration:none}
+.links small{display:block;color:#587488}footer{padding-top:24px;margin-top:30px;border-top:1px solid #ccd7de;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:740px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.metrics>div{padding:12px}.metrics strong{font-size:21px}.pair{grid-template-columns:1fr}table{min-width:650px}h2{font-size:21px}.diff{min-width:0}.diff thead{display:none}.diff,.diff tbody,.diff tr,.diff td{display:block}.diff td{border:0;padding:5px 12px}.diff td:first-child{font-size:16px;padding-top:14px}.diff td:last-child{padding-bottom:13px;border-bottom:1px solid #dce5e7}.diff td:before{content:attr(data-label);color:#617684;margin-right:12px;font-weight:500;font-size:12px}header>div{padding:24px 0}.lead{font-size:16px}}
+@media print{body{background:#fff;font-size:11pt}header{background:#fff;color:#112832}header p,.eyebrow,th{color:#173749}nav,.tools{display:none}pre,.tbl{max-height:none;overflow:visible}th{background:#edf2f3}tr,figure,.card{break-inside:avoid}td{font-size:10pt;padding:7px}pre{background:#f0f3f5;color:#143346}a{color:#173749}}
+</style><body id="top"><header><div><div class="eyebrow">GO2 &nbsp; / &nbsp; EXPLORE &nbsp; · &nbsp; 修复 02 / 04 &nbsp; · &nbsp; 2026-12-16</div><h1>前向回波暂缺被记为目标失败</h1><p>GO2 第二轮向前走了 0.751 米。首段与第二段都因当时的方向缺少合格回波而停下。</p></div></header><nav><div><a href="#cause02">原因</a><a href="#delta02">差距</a><a href="#fix02">修改</a><a href="#test02">验证</a><a href="#src">源码</a><a href="#top">回到顶部</a></div></nav><main><span class="tag ">已改代码</span><span class="tag ">离线已测</span><span class="tag warn">待新版上机复测</span><h2 id="cause02">现象与原因</h2><p>第一段 199 帧原始机身点云中，按旧算法重算，两次合格正前观测之间最长间隔 512.9 ms。中间连续 7 帧没有提供可用前向距离，超过 400 ms 滚动窗口。沿用原固定机身与地面过滤，回放缺少与实机同频的低层关节状态，不能完全重建当时的两条控制订阅。两次实机事件均记录缺回波，事件没有记录具体哪条检查首先触发。</p><h2 id="delta02">与上游的差距</h2><p>原版技能依赖导航服务给出成功、失败或取消结果，未设置这条独立原始点云通道。移植版额外在 SDK 前检查方向，过去把无观测和确有障碍都抛成 Obstructed。两者都会被记录为一次失败，并使该前沿周围 1 米在常规选点时被跳过。</p><h2 id="fix02">具体修改</h2><p>将无回波拆成 Unobserved。立即发零速，若上一条正在运动则请求 StopMove。只在确认停车、连续静止和新命令重新通过传感器检查后恢复。等候期间只发零速，最长 2 秒，持续缺失则停车、取消并重选。真实近障、地图冲突及控制异常仍立即处理。没有清空机身周围半米，也没有把空测距当成自由空间。</p><figure><svg viewBox="0 0 760 176" role="img" aria-label="里程计同步点云和前向回波间隔"><rect width="760" height="176" fill="#eff5f6"/><rect x="220" y="35" width="287.2" height="83" fill="#ffe4c4"/><text x="362" y="24" text-anchor="middle" fill="#874415" font-size="14">有效前向回波间隔 512.9 ms</text><rect x="66.53686239999999" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="101.77781695999998" y="48" width="8" height="42" rx="2" fill="#048272"/><rect x="139.45139023999997" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="174.1904616" y="48" width="8" height="42" rx="2" fill="#048272"/><rect x="216.0" y="48" width="8" height="42" rx="2" fill="#048272"/><rect x="248.1002808" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="285.86120736" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="330.20234728" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="355.37264264" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="395.73490864" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="427.08519936000005" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="467.62006240000005" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="503.24176992" y="48" width="8" height="42" rx="2" fill="#048272"/><rect x="556.43361128" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="577.1642406400001" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="612.9652243200001" y="48" width="8" height="42" rx="2" fill="#048272"/><rect x="661.9553532" y="48" width="8" height="42" rx="2" fill="#8aa0a9"/><rect x="683.61667792" y="48" width="8" height="42" rx="2" fill="#048272"/><path d="M220 103H444" stroke="#c5681b" stroke-width="3"/><text x="332" y="130" text-anchor="middle" font-size="13">旧窗口 400 ms</text><text y="157" x="107.99999999999999" font-size="12" fill="#49616a" text-anchor="middle">-200 ms</text><text y="157" x="220.0" font-size="12" fill="#49616a" text-anchor="middle">0 ms</text><text y="157" x="332.0" font-size="12" fill="#49616a" text-anchor="middle">200 ms</text><text y="157" x="444.0" font-size="12" fill="#49616a" text-anchor="middle">400 ms</text><text y="157" x="556.0" font-size="12" fill="#49616a" text-anchor="middle">600 ms</text><text y="157" x="668.0" font-size="12" fill="#49616a" text-anchor="middle">800 ms</text></svg><figcaption>每根柱是一包实测点云。绿色表示按旧规则有可用前向距离，灰色表示这一帧没有。横轴以首段停车前一次有效观测为零点。两个端点之间有 7 帧未提供有效前向距离。</figcaption></figure><div class="note">起点静态对照有 179 对扫描，原始点 744,457 个，其中机身范围命中 8,893 个。投到地面有 40 个自身回波格，与最终占据格重叠 0 个。另有 143 个未归类点。此项不能排除运动时腿部回波。</div><h2 id="test02">验证结果与范围</h2><p>将实机首段前向测距按原接收时间输入控制器，按 20 Hz 输入 0.10 m/s 测试命令，模拟停车回执与静止反馈。第 450 ms 首次输出零速，第 550 ms 已恢复测距但仍保持零速，第 850 ms 才接受新命令。这是输入回放，未驱动实机。单测另覆盖无停车回执、近障和持续缺失。</p><h2 id="src">源文件与证据</h2><details><summary>查看本次相关代码差异</summary><pre>diff --git a/scripts/go2/control/guard.py b/scripts/go2/control/guard.py
+index b7c2781..9e063cc 100644
+--- a/scripts/go2/control/guard.py
++++ b/scripts/go2/control/guard.py
+@@ -3,7 +3,7 @@ from dataclasses import dataclass
+ import math
+ import struct
+
+-from .self_filter import LIDAR_X, body_mask
++from .self_filter import LIDAR_X, body_mask, cloud_xyz
+
+
+ AXES = {
+@@ -17,6 +17,11 @@ PAIRS = {&quot;round-trip&quot;: (&quot;forward&quot;, &quot;backward&quot;), &quot;turn-pair&quot;: (&quot;turn-left&quot;, &quot;turn
+ HALF_LENGTH, HALF_WIDTH, MARGIN = .40, .25, .05
+ TURN_DRIFT_M = .035
+ TURN_RADIUS_M = math.ceil((math.hypot(HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN) + TURN_DRIFT_M) * 100) / 100
++# Robonix GO2 chassis envelope. Standalone short actions use plan() below.
++TRACK_MAX_V = .25
++TRACK_MAX_W = .40
++TRACK_ACCEL_V = .30
++TRACK_ACCEL_W = .80
+ FORWARD_LIMIT_M = .72
+ CORRIDOR_HALF_WIDTH_M = .36
+
+@@ -82,53 +87,39 @@ def progress(origin, pose, action):
+
+ def cloud_ranges(msg, floor=(), *, nearby=None):
+     &quot;&quot;&quot;Nearest non-floor returns in each short swept corridor, in base_link.&quot;&quot;&quot;
+-    if (msg.header.frame_id != &quot;base_link&quot; or msg.height != 1 or msg.is_bigendian
+-            or msg.point_step &lt; 12 or len(msg.data) &lt; msg.width*msg.point_step
+-            or [(f.name, f.offset, f.datatype) for f in msg.fields[:3]]
+-            != [(&quot;x&quot;, 0, 7), (&quot;y&quot;, 4, 7), (&quot;z&quot;, 8, 7)]):
++    import numpy as np
++
++    # The mapping and control subscriptions share one executor. Keep both
++    # callbacks short without dropping near points or changing threshold math.
++    xyz = cloud_xyz(msg)
++    if xyz is None:
+         raise RuntimeError(&quot;cloud_base 格式或坐标系异常&quot;)
+-    front = back = left = right = radius = math.inf
+-    center = math.inf
+-    crossed_left = crossed_right = False
+-    valid = 0
+-    for i in range(0, msg.width*msg.point_step, msg.point_step):
+-        x, y, z = struct.unpack_from(&quot;&lt;fff&quot;, msg.data, i)
+-        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+-            continue
+-        if body_mask(x, y, z):
+-            continue
+-        valid += 1
+-        if not -.21 &lt; z &lt; .45:
+-            continue
+-        if floor and i // msg.point_step in floor:
+-            continue
+-        if nearby is not None and abs(x) &lt; .75 and abs(y) &lt; .75:
+-            nearby.append((x, y))
+-        radius = min(radius, math.hypot(x, y))
+-        if abs(y) &lt; CORRIDOR_HALF_WIDTH_M:
+-            if x &gt; 0:
+-                front = min(front, x)
+-            else:
+-                back = min(back, -x)
+-        # In an open corridor the distant endpoints may all lie outside
+-        # the strip. Check where each measured ray crossed its front edge.
+-        # Require the centre cell and both outer thirds in the same scan.
+-        if math.isinf(front) and x &gt;= FORWARD_LIMIT_M and (x-LIDAR_X)**2+y*y+z*z &lt;= 12.**2:
+-            crossing = y * (FORWARD_LIMIT_M-LIDAR_X) / (x-LIDAR_X)
+-            if abs(crossing) &lt;= .025:
+-                center = min(center, x)
+-            elif CORRIDOR_HALF_WIDTH_M/3 &lt; abs(crossing) &lt; CORRIDOR_HALF_WIDTH_M:
+-                crossed_left |= crossing &gt; 0
+-                crossed_right |= crossing &lt; 0
+-        if abs(x) &lt; .51:
+-            if y &gt; 0:
+-                left = min(left, y)
+-            else:
+-                right = min(right, -y)
+-    if valid &lt; 30:
++    x, y, z = xyz.astype(np.float64).T
++    valid = np.isfinite(x) &amp; np.isfinite(y) &amp; np.isfinite(z) &amp; ~body_mask(x, y, z)
++    if np.count_nonzero(valid) &lt; 30:
+         raise RuntimeError(&quot;有效机身点云不足&quot;)
+-    if math.isinf(front) and crossed_left and crossed_right:
+-        front = center
++    valid &amp;= (z &gt; -.21) &amp; (z &lt; .45)
++    if floor:
++        valid[np.fromiter(floor, dtype=np.intp)] = False
++    x, y, z = x[valid], y[valid], z[valid]
++    if nearby is not None:
++        close = (np.abs(x) &lt; .75) &amp; (np.abs(y) &lt; .75)
++        nearby.extend(zip(x[close].tolist(), y[close].tolist()))
++    radius = float(np.min(np.hypot(x, y), initial=np.inf))
++    longitudinal = x[np.abs(y) &lt; CORRIDOR_HALF_WIDTH_M]
++    lateral = y[np.abs(x) &lt; .51]
++    front = float(np.min(longitudinal[longitudinal &gt; 0], initial=np.inf))
++    back = float(np.min(-longitudinal[longitudinal &lt;= 0], initial=np.inf))
++    left = float(np.min(lateral[lateral &gt; 0], initial=np.inf))
++    right = float(np.min(-lateral[lateral &lt;= 0], initial=np.inf))
++    if math.isinf(front):
++        # Distant rays can cross the front plane before ending outside the
++        # strip. Retain the same-scan centre and both outer thirds rule.
++        rays = (x &gt;= FORWARD_LIMIT_M) &amp; ((x-LIDAR_X)**2+y*y+z*z &lt;= 12.**2)
++        crossing = y[rays] * (FORWARD_LIMIT_M-LIDAR_X) / (x[rays]-LIDAR_X)
++        side = crossing[np.abs(crossing) &lt; CORRIDOR_HALF_WIDTH_M]
++        if np.any(side &gt; CORRIDOR_HALF_WIDTH_M/3) and np.any(side &lt; -CORRIDOR_HALF_WIDTH_M/3):
++            front = float(np.min(x[rays][np.abs(crossing) &lt;= .025], initial=np.inf))
+     return dict(zip(AXES, (front, back, left, right, radius, radius)))
+
+
+@@ -136,6 +127,10 @@ class Obstructed(RuntimeError):
+     &quot;&quot;&quot;A live, valid measurement vetoed this direction.&quot;&quot;&quot;
+
+
++class Unobserved(Obstructed):
++    &quot;&quot;&quot;No ray in the requested direction, distinct from a measured obstacle.&quot;&quot;&quot;
++
++
+ def tracking_action(v, w):
+     # A translating command also checks the live curved envelope, below.
+     if v:
+@@ -210,7 +205,7 @@ def check_arc(points, v, w):
+ def check_range(ranges, action, *, operator_clear=False):
+     # Never infer that the rear blind spot is free from an absent return.
+     if ranges[action] == math.inf and not operator_clear:
+-        raise Obstructed(&quot;该方向无有效回波，需要现场检查盲区&quot;)
++        raise Unobserved(f&quot;{action} 方向无有效回波，需要现场检查盲区&quot;)
+     if math.isnan(ranges[action]):
+         raise RuntimeError(&quot;近场距离无效&quot;)
+     limit = (FORWARD_LIMIT_M if action in (&quot;forward&quot;, &quot;backward&quot;) else
+diff --git a/scripts/go2/control/tracking.py b/scripts/go2/control/tracking.py
+index e8a7a22..2bf0377 100644
+--- a/scripts/go2/control/tracking.py
++++ b/scripts/go2/control/tracking.py
+@@ -10,9 +10,9 @@ import subprocess
+ import time
+
+ from .camera import FrontCamera
+-from .guard import Obstructed, TURN_DRIFT_M, check_range, tracking_action
++from .guard import TRACK_MAX_V, TRACK_MAX_W, Obstructed, TURN_DRIFT_M, Unobserved, check_range, tracking_action
+ from .session import Session, WORKER, worker_env
+-from .state import Monitor
++from .state import Monitor, StaleCloud
+ from ..drive import onboard_interface
+ from ..explore.slam import StaleMap
+ from ..motion import check_idle, inspect_graph
+@@ -44,7 +44,10 @@ class TrackingDriver:
+         s = self.session
+         deadline = time.monotonic() + 2.
+         while True:
+-            s.m.validate()
++            try:
++                s.m.validate()
++            except StaleCloud:
++                s.tick(parked=True)
+             current = s.m.writers()
+             if current != s.baseline:
+                 raise RuntimeError(f&quot;跟踪前运动发布者变化，新增 {len(current-s.baseline)}，退出 {len(s.baseline-current)}&quot;)
+@@ -52,7 +55,7 @@ class TrackingDriver:
+                 return
+             if time.monotonic() &gt;= deadline:
+                 raise RuntimeError(&quot;跟踪前未取得连续静止的里程计反馈&quot;)
+-            s.tick()
++            s.tick(parked=True)
+
+     def _finish_stop(self, proc):
+         &quot;&quot;&quot;Drain ROS callbacks while the SDK handles the already submitted STOP.&quot;&quot;&quot;
+@@ -128,7 +131,10 @@ class TrackingDriver:
+                     self.rt.tracking_active = False
+             # A lost RPC, unobserved Move, or another controller&#x27;s stop cannot
+             # be downgraded to a retryable navigation failure.
+-            m.validate()
++            try:
++                m.validate()
++            except StaleCloud:
++                s.tick(parked=True)
+             s.camera.fresh()
+             if (proc.returncode or m.tracking or m.stop_count != stream.stops+1
+                     or m.move_seen != bool(stream.commands)):
+@@ -137,6 +143,7 @@ class TrackingDriver:
+             stream.receipt = dict(start_ns=stream.start_ns, stop_ns=time.time_ns(),
+                                   stopped=True, sdk_stop_ack=True, sdk_exit=proc.returncode,
+                                   move_seen=m.move_seen, commands=stream.commands,
++                                  coverage_stops=stream.coverage_stops,
+                                   peak_command_m_s=stream.peak_v, peak_command_rad_s=stream.peak_w,
+                                   peak_displacement_m=stream.peak_distance, peak_yaw_rad=stream.peak_yaw,
+                                   delta_xy_m_yaw_rad=list(stream.initial.delta(m.pose)))
+@@ -153,6 +160,31 @@ class TrackingStream:
+         self.peak_v = self.peak_w = self.peak_distance = self.peak_yaw = 0.
+         self.drive_origin = self.initial
+         self.drive_request = 0.
++        self.waiting_since = None
++        self.coverage_stops = 0
++
++    def send(self, v, w):
++        &quot;&quot;&quot;Withhold motion on a missed sweep. Only a new Nav2 sample can resume.&quot;&quot;&quot;
++        if self.waiting_since is not None:
++            if time.monotonic() - self.waiting_since &gt;= 2.:
++                raise Unobserved(&quot;停车后未恢复连续有效回波&quot;)
++            m = self.s.m
++            if not m.stopped() or m.stop_count != self.stops:
++                self._dispatch(0., 0.)
++                return 0., 0.
++        try:
++            self._dispatch(v, w)
++        except Unobserved as exc:
++            if self.waiting_since is None:
++                self.waiting_since = time.monotonic()
++                self.coverage_stops += 1
++                print(&quot;GO2_WAIT_RETURN&quot;, str(exc), flush=True)
++            self._dispatch(0., 0.)
++            return 0., 0.
++        if (v or w) and self.waiting_since is not None:
++            self.waiting_since = None
++            print(&quot;GO2_RETURN_RESUMED&quot;, flush=True)
++        return v, w
+
+     def check_progress(self, pose, now):
+         &quot;&quot;&quot;Compare short-window odometry with the previous commands, including curves.&quot;&quot;&quot;
+@@ -182,12 +214,12 @@ class TrackingStream:
+         elif self.drive_request &gt;= .10:
+             raise Obstructed(f&quot;持续前进指令未起步，期望 {self.drive_request:.3f} m，实测 {forward:.3f} m&quot;)
+
+-    def send(self, v, w):
++    def _dispatch(self, v, w):
+         m = self.s.m
+         self.rt.check()
+         m.validate()
+         self.s.camera.fresh()
+-        if (not 0 &lt;= v &lt;= .12 or not abs(w) &lt;= .25 or m.writers() != self.writers
++        if (not 0 &lt;= v &lt;= TRACK_MAX_V or not abs(w) &lt;= TRACK_MAX_W or m.writers() != self.writers
+                 or m.stop_count &gt; self.stops or (m.tracking and time.monotonic()-m.tracking[0][0] &gt; .15)):
+             raise RuntimeError(&quot;跟踪速度、发布者或运动回执异常&quot;)
+         if m.pose.speed &gt; .30 or abs(m.pose.omega) &gt; .55:
+diff --git a/tests/test_go2_navigation.py b/tests/test_go2_navigation.py
+index f984a0f..b80a5f9 100644
+--- a/tests/test_go2_navigation.py
++++ b/tests/test_go2_navigation.py
+@@ -21,6 +21,106 @@ def twist(v, w, lateral=0.):
+
+
+ class Bridge(unittest.TestCase):
++    def test_speed_request_reaches_controller_and_ramp_without_raising_low_limits(self):
++        from pathlib import Path
++        import yaml
++
++        folder = Path(nav2.__file__).parent
++        for v in (.25, .18, .075):
++            params = yaml.safe_load(nav2.parameters(folder, &quot;/go2&quot;, v))
++            follow = params[&quot;/go2&quot;][&quot;controller_server&quot;][&quot;ros__parameters&quot;][&quot;FollowPath&quot;]
++            self.assertEqual(follow[&quot;desired_linear_vel&quot;], v)
++            self.assertLessEqual(follow[&quot;min_approach_linear_velocity&quot;], v)
++            self.assertLessEqual(follow[&quot;regulated_linear_scaling_min_speed&quot;], v)
++            self.assertAlmostEqual(nav2.velocity(twist(.25, 0.), v)[0], v)
++        cmd = (.25, .4)
++        actual = (0., 0.)
++        for i in range(20):
++            new = nav2.ramp(cmd, actual, .05)
++            self.assertLessEqual(new[0]-actual[0], .015001)
++            self.assertLessEqual(new[1]-actual[1], .040001)
++            self.assertAlmostEqual(new[1]/new[0], 1.6)
++            actual = new
++        self.assertEqual(actual, cmd)
++        self.assertEqual(nav2.ramp((0., 0.), actual, .05), (0., 0.))
++        self.assertEqual(mission.goal_budget({&quot;reason&quot;: &quot;frontier&quot;, &quot;path_m&quot;: 10.}, (0., 0.)), 70.)
++
++    @unittest.skipUnless(find_spec(&quot;action_msgs&quot;), &quot;needs ROS action types&quot;)
++    def test_nav_recovery_silence_keeps_only_a_stopped_stream(self):
++        from action_msgs.msg import GoalStatus
++        for moving in (False, True):
++            nav = nav2.Navigator(NS(), None, [], &quot;/test&quot;)
++            nav.publisher_id = lambda: nav.publisher
++            result, stream = Mock(), Mock()
++            result.result.return_value.status = GoalStatus.STATUS_SUCCEEDED
++            result.done.side_effect = lambda: index == 6
++            stream.send.side_effect = lambda v, w: (v, w)
++            index = 0
++            def tick():
++                nonlocal index
++                index += 1
++                if index in (1, 5):
++                    nav.receive(twist(.1 if moving or index == 5 else 0., 0.))
++            nav.tick = tick
++            with patch.object(nav2.time, &quot;monotonic&quot;, side_effect=lambda: index*.10):
++                if moving:
++                    with self.assertRaisesRegex(RuntimeError, &quot;速度流中断&quot;):
++                        nav._follow(stream, result, 10., [0., 0., 0.])
++                    stream.send.assert_called_once()
++                else:
++                    self.assertEqual(nav._follow(stream, result, 10., [0., 0., 0.])[0], &quot;reached&quot;)
++                    calls = stream.send.call_args_list
++                    self.assertEqual(len(calls), 5)
++                    self.assertTrue(all(c.args == (0., 0.) for c in calls[:-1]))
++                    self.assertAlmostEqual(calls[-1].args[0], .015)
++
++    @unittest.skipUnless(find_spec(&quot;action_msgs&quot;), &quot;needs ROS action types&quot;)
++    def test_missing_coverage_during_nav_silence_only_blocks_one_leg(self):
++        from scripts.go2.control.guard import Unobserved
++
++        nav = nav2.Navigator(NS(slam=NS()), None, [], &quot;/test&quot;)
++        nav.publisher_id = lambda: nav.publisher
++        stream, result = Mock(), Mock()
++        stream.send.side_effect = [(0., 0.), Unobserved(&quot;no ray&quot;)]
++        result.done.return_value = False
++        def receive_once():
++            nav.receive(twist(.1, 0.))
++            nav.tick = lambda: None
++        nav.tick = receive_once
++        with patch.object(nav2.time, &quot;monotonic&quot;, side_effect=[0., .1, .1, .2]):
++            self.assertEqual(nav._follow(stream, result, 10., [0., 0., 0.]), (&quot;blocked&quot;, &quot;no ray&quot;))
++        stream.send.assert_called_with(0., 0.)
++
++    def test_missing_ray_holds_stop_until_confirmed_and_rechecks_current_command(self):
++        s, rt, channel = Mock(), Mock(), Mock()
++        m = s.m
++        m.pose = Pose(0., 0., 0., 0., 0.)
++        m.stop_count, m.tracking, m.writers.return_value = 1, deque(), {42}
++        m.ranges.return_value = {&quot;forward&quot;: 2.}
++        stream = TrackingStream(rt, s, channel, {42})
++        stream.send(.1, 0.)
++        m.tracking.clear()
++        m.ranges.return_value[&quot;forward&quot;] = math.inf
++        self.assertEqual(stream.send(.1, 0.), (0., 0.))
++        self.assertEqual(stream.stops, 2)
++        m.ranges.return_value[&quot;forward&quot;] = 2.
++        m.stopped.return_value = True
++        self.assertEqual(stream.send(.1, 0.), (0., 0.))  # StopMove still outstanding
++        m.stop_count += 1
++        m.stopped.return_value = False
++        self.assertEqual(stream.send(.1, 0.), (0., 0.))
++        m.stopped.return_value = True
++        self.assertEqual(stream.send(.09, .02), (.09, .02))
++        self.assertEqual(stream.commands, 2)
++        self.assertEqual(stream.coverage_stops, 1)
++        for call in channel.send.call_args_list[1:-1]:
++            self.assertEqual(struct.unpack(&quot;=Qff&quot;, call.args[0])[1:], (0., 0.))
++        m.ranges.return_value[&quot;forward&quot;] = math.inf
++        stream.send(.1, 0.)
++        stream.waiting_since -= 2.
++        with self.assertRaisesRegex(Obstructed, &quot;未恢复&quot;):
++            stream.send(.1, 0.)
++
+     def test_stale_slam_waits_only_when_disarmed_and_requires_new_grid(self):
+         from scripts.go2.explore.worker import Runtime
+         from scripts.go2.explore.slam import StaleMap
+@@ -141,8 +241,8 @@ class Bridge(unittest.TestCase):
+         rt._recover_map.assert_called_once()
+
+     def test_preserves_curvature_and_refuses_unsafe_velocity(self):
+-        self.assertEqual(nav2.velocity(twist(.10, -.5)), (.05, -.25))
+-        for command in (twist(-.01, 0.), twist(.13, 0.), twist(.1, math.nan),
++        self.assertEqual(nav2.velocity(twist(.25, -.5)), (.2, -.4))
++        for command in (twist(-.01, 0.), twist(.251, 0.), twist(.1, math.nan),
+                         twist(.10, 0., .001), twist(0., math.inf)):
+             with self.assertRaises(RuntimeError):
+                 nav2.velocity(command)
+</pre></details><details><summary>查看两轮实机事件的关键字段</summary><pre>{&quot;event&quot;: &quot;exploration_started&quot;, &quot;timestamp_ns&quot;: 1797430186444643714, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;strategy&quot;: &quot;frontier_greedy&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430189761535174, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;pose&quot;: [2.1179990201447234, 0.08861594035226904, -0.028987336225477778], &quot;area_m2&quot;: 26.090000777542596, &quot;frontiers&quot;: 20, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.6815215269028092, -5.045724375627474], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430200067635598, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;goal&quot;: [1.6815215269028092, -5.045724375627474, -1.6555970015506871], &quot;pose&quot;: [2.1029898773541342, 0.12578640309324682, -1.3598239066470454], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 114, &quot;delta_xy_m_yaw_rad&quot;: [-0.0075490033354554, 0.05531099644117906, -1.3177261485647087], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;机身即将扫过占据格或未观测区域&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430202878246003, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;pose&quot;: [2.1026526761147486, 0.1266404739873211, -1.3576066164785996], &quot;area_m2&quot;: 48.40250144250692, &quot;frontiers&quot;: 33, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [-0.5098160936911014, -0.10538219221612397], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797430205554998189, &quot;map_id&quot;: &quot;go2_explore_20261216_2209&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;点云采集时间落后于里程计&quot;}
+{&quot;event&quot;: &quot;exploration_started&quot;, &quot;timestamp_ns&quot;: 1797430256685343009, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;strategy&quot;: &quot;mrtsp&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430260387283844, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.111073279388903, 0.1390669206765624, -1.3558757468753455], &quot;area_m2&quot;: 37.040001103878026, &quot;frontiers&quot;: 23, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [2.098616360993468, -5.3900040361711845], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430276178915088, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;goal&quot;: [2.098616360993468, -5.3900040361711845, -1.1692157866860171], &quot;pose&quot;: [2.1624308385806383, -0.6121960583383292, -1.6662129065154336], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 194, &quot;delta_xy_m_yaw_rad&quot;: [0.7512110357713445, -0.09345572858899878, -0.3004681512098637], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;该方向无有效回波，需要现场检查盲区&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430279030390710, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.162737452000264, -0.6101311635188885, -1.6607633985121137], &quot;area_m2&quot;: 51.32500152960421, &quot;frontiers&quot;: 25, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.2986163490725389, -6.207114859199002], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797430283658835530, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;goal&quot;: [1.2986163490725389, -6.207114859199002, -2.827654440253252], &quot;pose&quot;: [2.1688957370008075, -0.6116704655905071, -1.6805945132904627], &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;move_seen&quot;: true, &quot;commands&quot;: 3, &quot;delta_xy_m_yaw_rad&quot;: [0.0052385273267978715, 0.009213031371259261, -0.005614900414117052], &quot;outcome&quot;: &quot;blocked&quot;, &quot;detail&quot;: &quot;该方向无有效回波，需要现场检查盲区&quot;}
+{&quot;event&quot;: &quot;frontier_plan&quot;, &quot;timestamp_ns&quot;: 1797430286363362878, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;pose&quot;: [2.169318679027077, -0.6098417596179873, -1.683001432117209], &quot;area_m2&quot;: 53.31250158883633, &quot;frontiers&quot;: 29, &quot;action&quot;: &quot;navigate&quot;, &quot;goal&quot;: [1.6986163550330033, -2.4183577005808274], &quot;reason&quot;: &quot;frontier&quot;}
+{&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797430288759915187, &quot;map_id&quot;: &quot;go2_explore_20261216_2210&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;点云采集时间落后于里程计&quot;}</pre></details><p><a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/controller.py">Explore 控制循环</a>　·　<a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/CAPABILITY.md">调用参数</a>　·　<a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/soma.py">足迹换算</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/robonix_manifest.yaml">机器人清单</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/config/nav2_params_go2.yaml">Nav2 参考配置</a>　·　<a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/config/navigate.xml">恢复树</a></p><footer>2026 年 12 月 16 日 · 上海时间　｜　实机基线 0246ad6　｜　上游 Explore e30faa7　｜　参考机器人配置 5b680d7<br>本页可离线打开。实机数据属于修改前的两次任务，修改后的物理运动尚未复测。未执行数据集校验。</footer></main><script>
+const q = document.querySelector('#q'), groups=[...document.querySelectorAll('.group')];
+for(const row of document.querySelectorAll('.diff tbody tr'))[...row.cells].forEach((td,i)=>td.dataset.label=['','上游','实机版','本次','源码'][i]);
+if(q){let mode='全部'; const btns=[...document.querySelectorAll('button[data-filter]')];
+function update(){let n=0;for(const group of groups){let visible=0;for(const r of group.querySelectorAll('tbody tr')){r.hidden=!r.textContent.toLowerCase().includes(q.value.toLowerCase().trim()) || (mode!=='全部' && !r.cells[3].textContent.startsWith(mode)); if(!r.hidden)visible++}group.hidden=!visible;n+=visible}
+document.querySelector('#count').textContent='显示 '+n+' 项';btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.filter===mode))}
+q.oninput=update;btns.forEach(b=>b.onclick=()=>{mode=b.dataset.filter;update()});update()}
+</script></body></html>

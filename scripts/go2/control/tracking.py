@@ -10,9 +10,9 @@ import subprocess
 import time
 
 from .camera import FrontCamera
-from .guard import Obstructed, TURN_DRIFT_M, check_range, tracking_action
+from .guard import TRACK_MAX_V, TRACK_MAX_W, Obstructed, TURN_DRIFT_M, Unobserved, check_range, tracking_action
 from .session import Session, WORKER, worker_env
-from .state import Monitor
+from .state import Monitor, StaleCloud
 from ..drive import onboard_interface
 from ..explore.slam import StaleMap
 from ..motion import check_idle, inspect_graph
@@ -44,7 +44,10 @@ class TrackingDriver:
         s = self.session
         deadline = time.monotonic() + 2.
         while True:
-            s.m.validate()
+            try:
+                s.m.validate()
+            except StaleCloud:
+                s.tick(parked=True)
             current = s.m.writers()
             if current != s.baseline:
                 raise RuntimeError(f"跟踪前运动发布者变化，新增 {len(current-s.baseline)}，退出 {len(s.baseline-current)}")
@@ -52,7 +55,7 @@ class TrackingDriver:
                 return
             if time.monotonic() >= deadline:
                 raise RuntimeError("跟踪前未取得连续静止的里程计反馈")
-            s.tick()
+            s.tick(parked=True)
 
     def _finish_stop(self, proc):
         """Drain ROS callbacks while the SDK handles the already submitted STOP."""
@@ -128,7 +131,10 @@ class TrackingDriver:
                     self.rt.tracking_active = False
             # A lost RPC, unobserved Move, or another controller's stop cannot
             # be downgraded to a retryable navigation failure.
-            m.validate()
+            try:
+                m.validate()
+            except StaleCloud:
+                s.tick(parked=True)
             s.camera.fresh()
             if (proc.returncode or m.tracking or m.stop_count != stream.stops+1
                     or m.move_seen != bool(stream.commands)):
@@ -137,6 +143,7 @@ class TrackingDriver:
             stream.receipt = dict(start_ns=stream.start_ns, stop_ns=time.time_ns(),
                                   stopped=True, sdk_stop_ack=True, sdk_exit=proc.returncode,
                                   move_seen=m.move_seen, commands=stream.commands,
+                                  coverage_stops=stream.coverage_stops,
                                   peak_command_m_s=stream.peak_v, peak_command_rad_s=stream.peak_w,
                                   peak_displacement_m=stream.peak_distance, peak_yaw_rad=stream.peak_yaw,
                                   delta_xy_m_yaw_rad=list(stream.initial.delta(m.pose)))
@@ -153,6 +160,31 @@ class TrackingStream:
         self.peak_v = self.peak_w = self.peak_distance = self.peak_yaw = 0.
         self.drive_origin = self.initial
         self.drive_request = 0.
+        self.waiting_since = None
+        self.coverage_stops = 0
+
+    def send(self, v, w):
+        """Withhold motion on a missed sweep. Only a new Nav2 sample can resume."""
+        if self.waiting_since is not None:
+            if time.monotonic() - self.waiting_since >= 2.:
+                raise Unobserved("停车后未恢复连续有效回波")
+            m = self.s.m
+            if not m.stopped() or m.stop_count != self.stops:
+                self._dispatch(0., 0.)
+                return 0., 0.
+        try:
+            self._dispatch(v, w)
+        except Unobserved as exc:
+            if self.waiting_since is None:
+                self.waiting_since = time.monotonic()
+                self.coverage_stops += 1
+                print("GO2_WAIT_RETURN", str(exc), flush=True)
+            self._dispatch(0., 0.)
+            return 0., 0.
+        if (v or w) and self.waiting_since is not None:
+            self.waiting_since = None
+            print("GO2_RETURN_RESUMED", flush=True)
+        return v, w
 
     def check_progress(self, pose, now):
         """Compare short-window odometry with the previous commands, including curves."""
@@ -182,12 +214,12 @@ class TrackingStream:
         elif self.drive_request >= .10:
             raise Obstructed(f"持续前进指令未起步，期望 {self.drive_request:.3f} m，实测 {forward:.3f} m")
 
-    def send(self, v, w):
+    def _dispatch(self, v, w):
         m = self.s.m
         self.rt.check()
         m.validate()
         self.s.camera.fresh()
-        if (not 0 <= v <= .12 or not abs(w) <= .25 or m.writers() != self.writers
+        if (not 0 <= v <= TRACK_MAX_V or not abs(w) <= TRACK_MAX_W or m.writers() != self.writers
                 or m.stop_count > self.stops or (m.tracking and time.monotonic()-m.tracking[0][0] > .15)):
             raise RuntimeError("跟踪速度、发布者或运动回执异常")
         if m.pose.speed > .30 or abs(m.pose.omega) > .55:
