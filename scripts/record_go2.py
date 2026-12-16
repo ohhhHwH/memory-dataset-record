@@ -23,12 +23,14 @@ import yaml
 
 if __package__:
     from .go2 import record_control
+    from .go2.explore import launch as exploration
     from .go2.capture import _record
     from .go2.motion import Displacement, inspect_graph, read_result
     from .go2.sensors import CONSOLE, MID360_PORTS, _configure_ros, _discover, _mid360_sockets, _probe_mid360, _settings
     from .session_metadata import GO2_PLATFORM
 else:
     from go2 import record_control
+    from go2.explore import launch as exploration
     from go2.capture import _record
     from go2.motion import Displacement, inspect_graph, read_result
     from go2.sensors import CONSOLE, MID360_PORTS, _configure_ros, _discover, _mid360_sockets, _probe_mid360, _settings
@@ -155,7 +157,9 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
     required_roles = required if args.no_mid360 else [*required, *MID360_PORTS]
     if window["capture_start_ns"] is not None:
         failures.extend(f"{role} 未录到有效数据" for role in required_roles if not streams.get(role, {}).get("count"))
-    expected_stop = "control_finished" if args.sdk_action else "duration" if args.duration else "signal"
+    mapping = getattr(args, "mapping", None)
+    expected_stop = ("mapping_finished" if mapping else "control_finished" if args.sdk_action
+                     else "duration" if args.duration else "signal")
     finished = window["stop_reason"] == expected_stop
     if not finished:
         failures.append(window.get("error") or f"录制提前结束: {window['stop_reason']}")
@@ -182,7 +186,6 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
                     window["control_status"] = "PASS"
             except (OSError, ValueError) as exc:
                 failures.append(f"控制事件无效: {exc}")
-    complete = not failures
     capture_start = window["capture_start_ns"]
     started = (datetime.fromtimestamp(capture_start / 1e9).astimezone() if capture_start
                else datetime.now().astimezone()).isoformat(timespec="seconds")
@@ -192,7 +195,6 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
         "map_ref": args.map_ref, "route_id": args.route.get("route_id") if args.route else None,
         "calib_id": args.calib_id,
         "platform": GO2_PLATFORM, "operator_notes": args.notes,
-        "recording_status": "complete" if complete else "incomplete",
         "recording_issues": failures, "requested_duration_s": args.duration,
         "motion_required": args.wait_for_motion,
         "motion_source": ("sdk" if args.sdk_action else "robonix-first" if args.robonix_first
@@ -207,6 +209,35 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
         },
         "mid360_required": not args.no_mid360, "mid360_udp": udp,
     }
+    if mapping:
+        meta["paired_sweep_floor"] = getattr(args, "flat_floor", False)
+        meta["init_map"] = {"status": "FAIL", "session_id": session_id, "map_id": args.map_id}
+        meta["motion_source"] = "explore" if args.explore_steps else None
+        try:
+            if __package__:
+                from .go2.explore.archive import finalize
+            else:
+                from go2.explore.archive import finalize
+            if capture_start and (session / exploration.EVENTS).exists():
+                events = _read_events(session / exploration.EVENTS, window, session_id)
+                external_events.extend(events)
+                if not finished:
+                    # Cancellation can finish just after the capture window closes.
+                    records = (session / exploration.EVENTS).read_text(encoding="utf-8").splitlines()
+                    last = json.loads(records[-1]) if records else {}
+                    if last.get("status") == "FAIL":
+                        failures.append(f"探索未完成: {last.get('reason')}")
+            if finished and not failures:
+                if (external_events and external_events[-1].get("status") == "BLOCKED"
+                        and external_events[-1].get("steps") == 0):
+                    meta["motion_source"] = None
+                result = exploration.result(external_events, meta, args.explore_steps)
+                snapshot = finalize(session, {**meta, "init_map": result})
+                meta.update(init_map=result, map_snapshot=snapshot)
+        except (ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error, yaml.YAMLError) as exc:
+            failures.append(f"初始化地图未通过验收: {exc}")
+    complete = not failures
+    meta["recording_status"] = "complete" if complete else "incomplete"
     if not args.no_mid360:
         meta["sensor_configs"]["mid360"] = {"model": "Livox MID-360", "frame_id": args.mid360_frame}
     if args.route:
@@ -280,8 +311,42 @@ def _configure_session(args) -> None:
         args.map_ref = {"map_id": args.map_id} if args.map_id else None
 
 
+def _deliver_map(session: Path, map_id: str) -> int:
+    """Export this exact session after all sensor and SDK resources have closed."""
+    destination = PROJECT / "datasets" / map_id / session.name
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError(f"拒绝覆盖已有数据集: {destination}")
+    subprocess.run([sys.executable, str(PROJECT / "scripts/assemble_dataset.py"),
+                    "--bag-dir", str(session), "--output", str(destination)], check=True)
+    check = subprocess.run([sys.executable, str(PROJECT / "scripts/validate_go2_dataset.py"),
+                            str(destination), "--decode-media"], text=True, stdout=subprocess.PIPE)
+    report = json.loads(check.stdout)
+    (destination / "validation.json").write_text(check.stdout, encoding="utf-8")
+    if check.returncode or not report["ok"]:
+        raise RuntimeError(f"数据集校验失败: {report.get('error')}")
+    result = report["init_map"]
+    if result["map_id"] != map_id or result["step_limit"] != exploration.EXPLORE_ALL:
+        raise RuntimeError("本次导出与完整探索任务不符")
+    complete = result["status"] == "PASS" and result["steps"] > 0 and result["reason"] in ("visited", "no_frontiers")
+    summary = dict(status="PASS" if complete else "BLOCKED", reason=result["reason"],
+                   map_id=map_id, session_id=report["session_id"], steps=result["steps"],
+                   frontiers=result["frontiers"], dataset=str(destination),
+                   raw=str(session), map=str(destination / "map/occupancy.yaml"),
+                   validation=str(destination / "validation.json"))
+    if result.get("navigation") == "nav2":
+        summary.update({k: result[k] for k in ("navigation", "attempts", "goals_reached")})
+    (destination / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                                             encoding="utf-8")
+    print("GO2_RESULT " + json.dumps(summary, ensure_ascii=False))
+    if not complete:
+        print(f"探索未完成，已验证 {result['steps']} 步，导出局部地图和录制数据。原因 {result['reason']}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="在 GO2 Jetson 上录制双雷达 rosbag2", allow_abbrev=False)
+    exploration.add_options(parser)
     parser.add_argument("session", nargs="?", help="十进制会话编号，默认自动分配")
     parser.add_argument("notes", nargs="?", default="", help="巡检备注")
     parser.add_argument("--interface", help="GO2 侧以太网接口，如 enP8p1s0")
@@ -306,9 +371,17 @@ def main() -> int:
     parser.add_argument("--mid360-frame", default="mid360", help="UDP 点云的传感器坐标系标识")
     parser.add_argument("--no-mid360", action="store_true", help="允许仅录 GO2 自带雷达")
     parser.add_argument("--no-scene-snapshot", action="store_true", help="仅保存本次实际录制的数据")
+    parser.add_argument("--flat-floor", action="store_true", help="仅已确认平地，使用本机雷达双向扫描交叉复核近地回波")
     args = parser.parse_args()
+    if args.flat_floor and not args.init_map:
+        parser.error("--flat-floor 仅用于 GO2 初始化建图")
+    os.environ["GO2_PAIRED_SWEEP_FLOOR"] = "1" if args.flat_floor else "0"
+    if args.explore_all and not args.map_id:
+        args.map_id = datetime.now().astimezone().strftime("go2_%Y%m%d_%H%M%S") + "_" + uuid4().hex[:6]
+    if args.explore_all and not args.confirm_clear:
+        print("未提供 --confirm-clear，仅检查起点并导出局部观测，禁止移动")
     try:
-        record_control.check_options(args)
+        exploration.check_options(args)
     except ValueError as exc:
         parser.error(str(exc))
     if args.session is not None and not args.session.isdecimal():
@@ -332,6 +405,9 @@ def main() -> int:
         if args.sdk_action and domain != 0:
             raise ValueError("SDK 动作录制要求实际 ROS Domain 为 0")
         with tempfile.TemporaryDirectory(prefix="go2-record-") as scratch, ExitStack() as stack:
+            session_id = uuid4().hex
+            if args.init_map:
+                stack.enter_context(exploration.launch(args, session_id, Path(scratch), interface, domain))
             node, topics, required, size = _discover(args, stack, deploy, Path(scratch), interface, domain)
             receiver, bind_ip = _mid360_sockets(stack, args, interface, topics)
             _probe_mid360(receiver, topics, args)
@@ -351,7 +427,6 @@ def main() -> int:
                 raise RuntimeError(f"会话正在录制: {session}") from exc
             if session.exists():
                 raise RuntimeError(f"会话已存在: {session}")
-            session_id = uuid4().hex
             exit_code, udp, window = _record(session, node, topics, required, args, receiver, bind_ip, session_id)
             if not _write_metadata(session, args, interface, domain, session_id, topics, required,
                                    size, exit_code, udp, window):
@@ -359,6 +434,8 @@ def main() -> int:
 
             _copy_memory(session)
 
+        if args.explore_all:
+            return _deliver_map(session, args.map_id)
         if args.no_scene_snapshot:
             print(f"录制完成: {session}")
             return 0
@@ -373,6 +450,10 @@ def main() -> int:
         return 0
     except KeyboardInterrupt:
         return 130
+    except exploration.PreflightBlocked as exc:
+        print("GO2_RESULT " + json.dumps(dict(status="BLOCKED", stage="preflight", steps=0,
+                                              reason=str(exc), dataset=None, map=None), ensure_ascii=False))
+        return 2
     except (ImportError, OSError, RuntimeError, ValueError, subprocess.CalledProcessError, yaml.YAMLError) as exc:
         print(f"GO2 录制失败: {exc}", file=sys.stderr)
         return 1

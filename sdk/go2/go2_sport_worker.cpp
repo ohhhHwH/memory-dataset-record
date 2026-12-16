@@ -90,6 +90,7 @@ void check_sockets(const std::string& iface) {
 struct Motion {
   float x = 0, y = 0, yaw = 0;
   Ns duration = 0;
+  bool tracking = false;
 };
 
 double number(const char* text) {
@@ -104,6 +105,10 @@ double number(const char* text) {
 Motion parse_motion(std::string_view action, const char* speed, const char* seconds) {
   if (action == "stop") return {};
   const double v = number(speed), t = number(seconds);
+  if (action == "track") {
+    if (v != 0 || t < 1 || t > 180) throw std::runtime_error("invalid tracking budget");
+    return {0, 0, 0, static_cast<Ns>(std::llround(t * 1e9)), true};
+  }
   const bool turn = action == "turn-left" || action == "turn-right";
   if (v <= 0 || v > (turn ? 0.25 : 0.12) || static_cast<float>(v) == 0 ||
       t < 0.2 || t > 1.5 || v * t > (turn ? 0.25 : 0.10) + 1e-9)
@@ -137,10 +142,10 @@ bool status(const char* message);
 // A timestamp authorizes one Move only. Never repeat the most recent velocity.
 const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves) {
   Ns last = 0, watchdog = ready + 2000 * ms, end = std::numeric_limits<Ns>::max();
-  bool classic = false;
+  bool classic = false, moving = false;
   while (!interrupted) {
     const Ns now = now_ns(), deadline = std::min(watchdog, end);
-    if (now >= deadline) return end <= watchdog ? nullptr : "heartbeat timeout";
+    if (now >= deadline) return !m.tracking && end <= watchdog ? nullptr : "heartbeat timeout or tracking limit";
     pollfd control{STDIN_FILENO, POLLIN, 0};
     const int wait_ms = static_cast<int>(std::min<Ns>(10, (deadline - now + ms - 1) / ms));
     const int rc = poll(&control, 1, wait_ms);
@@ -152,25 +157,44 @@ const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves) {
     if (n <= 0 || n > static_cast<ssize_t>(sizeof(packet))) return "invalid packet or EOF";
     const std::string_view data(packet, n);
     const Ns received = now_ns();
-    if (received >= deadline) return end <= watchdog ? nullptr : "heartbeat timeout";
-    if (data == "STOP") return moves ? nullptr : "STOP before motion";
+    if (received >= deadline) return !m.tracking && end <= watchdog ? nullptr : "heartbeat timeout or tracking limit";
+    if (data == "STOP") return moves || m.tracking ? nullptr : "STOP before motion";
     if (control.revents & (POLLHUP | POLLERR | POLLNVAL)) return "control socket lost";
     if (data == "CLASSIC" && !classic && !moves && !interrupted) {
       if (client.ClassicWalk(true) != 0 || !status("CLASSIC_OK"))
         return "ClassicWalk failed";
       classic = true;
       ready = now_ns();
-      watchdog = ready + 2000 * ms;
+      watchdog = ready + (m.tracking ? 5000 : 2000) * ms;
       continue;
     }
     Ns stamp = 0;
-    if (!decimal(data, stamp) || stamp < ready || stamp <= last ||
+    if (m.tracking) {
+      // One local SOCK_SEQPACKET datagram per new controller sample (=Qff).
+      static_assert(sizeof(float) == 4);
+      if (!classic || n != 16) return "invalid tracking packet";
+      std::memcpy(&stamp, packet, 8);
+      std::memcpy(&m.x, packet + 8, 4);
+      std::memcpy(&m.yaw, packet + 12, 4);
+      if (!std::isfinite(m.x) || !std::isfinite(m.yaw) ||
+          m.x < 0 || m.x > 0.12f || std::abs(m.yaw) > 0.25f)
+        return "invalid tracking velocity";
+    } else if (!decimal(data, stamp)) {
+      return "invalid heartbeat";
+    }
+    if (stamp < ready || stamp <= last ||
         stamp > received || received - stamp > 100 * ms || stamp > watchdog)
       return "invalid or stale heartbeat";
+    if (!last) end = received + m.duration;
     last = stamp;
     watchdog = stamp + 180 * ms;
     if (interrupted) break;
-    if (!moves) end = received + m.duration;
+    if (m.tracking && m.x == 0 && m.yaw == 0) {
+      if (moving && !stop(client)) return "tracking stop failed";
+      moving = false;
+      continue;
+    }
+    moving = true;
     ++moves;
     if (client.Move(m.x, m.y, m.yaw) != 0) return "Move failed";
   }

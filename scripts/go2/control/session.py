@@ -15,6 +15,7 @@ from .vision import estimate_motion
 
 WORKER = Path(__file__).resolve().parents[3] / "build/go2/go2_sport_worker"
 CANCEL = "\0memory-go2-short-move-stop"
+EXPLORE_CANCEL = "\0memory-go2-exploration-stop"
 EVENTS = ContextVar("go2_events", default=None)
 
 
@@ -27,14 +28,18 @@ def emit(event="control_status", **values):
 
 
 def notify_stop():
+    notified = False
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
         client.settimeout(.1)
-        try:
-            client.sendto(b"STOP", CANCEL)
-        except ConnectionRefusedError:
-            return False
+        for endpoint in (EXPLORE_CANCEL, CANCEL):
+            try:
+                client.sendto(b"STOP", endpoint)
+                notified = True
+            except ConnectionRefusedError:
+                continue
+    if notified:
         emit(status="STOP_REQUESTED", detail="请在动作终端核实停车反馈")
-        return True
+    return notified
 
 
 def worker_env(owner):
@@ -98,9 +103,8 @@ class Session:
                     return
         raise RuntimeError(f"等待 SDK {expected.decode()} 超时")
 
-    def drive(self, channel, proc, move, target, baseline):
+    def prepare(self, channel, proc, action, baseline):
         m = self.m
-        action = move["action"]
         self.wait_reply(proc, action, b"READY", 4)
         # Verify SDK discovery, a successful initial StopMove, and a quiet body.
         deadline = time.monotonic() + .35
@@ -126,6 +130,11 @@ class Session:
             emit(classic_walk_ack=True, marker_before=before, marker_after=m.sport.error_code)
             if not m.stopped() or m.stop_count != 1 or m.move_seen or m.classic_count != 1:
                 raise RuntimeError("步态切换后未满足静止或独占条件")
+        return writers
+
+    def drive(self, channel, proc, move, target, baseline):
+        m, action = self.m, move["action"]
+        writers = self.prepare(channel, proc, action, baseline)
         initial = m.pose
         if self.camera:
             self.camera.fresh()

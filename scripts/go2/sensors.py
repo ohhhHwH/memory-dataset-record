@@ -139,7 +139,19 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
             depth=((f"{prefix}/aligned_depth_to_color/image_raw",), IMAGE),
             depth_info=((f"{prefix}/aligned_depth_to_color/camera_info",), CAMERA_INFO),
         )
-    if args.session_type != "capture":
+    mapping = getattr(args, "mapping", None)
+    if mapping:
+        ns = mapping.namespace
+        candidates.update(
+            map=((ns + "/occupancy",), MAP),
+            tf=((ns + "/tf",), "tf2_msgs/msg/TFMessage"),
+            tf_static=((ns + "/tf_static",), "tf2_msgs/msg/TFMessage"),
+            scan=((ns + "/scan",), "sensor_msgs/msg/LaserScan"),
+            slam_scan=((ns + "/slam_scan",), "sensor_msgs/msg/LaserScan"),
+            cloud_base=(("/utlidar/cloud_base",), PC2),
+            mapping_odom=(("/utlidar/robot_odom",), ODOM),
+        )
+    elif args.session_type != "capture":
         candidates.update(
             map=(("/map", "/robonix/map/occupancy_grid"), MAP),
             tf=(("/tf",), "tf2_msgs/msg/TFMessage"),
@@ -173,8 +185,10 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
 
     advertised = dict(node.get_topic_names_and_types())
     if args.probe:
-        mapping = ("/map", "/robonix/map/occupancy_grid", "/robonix/map/pose",
+        probes = ("/map", "/robonix/map/occupancy_grid", "/robonix/map/pose",
                    args.map_lifecycle_topic, "/tf", "/tf_static", "/odom", "/scanner/cloud")
+        if mapping:
+            probes = tuple(ns + "/" + t for t in ("occupancy", "pose_out", "lifecycle", "tf", "tf_static", "scan"))
         try:
             get_message("map/msg/MapLifecycle")
             lifecycle_type = True
@@ -182,7 +196,7 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
             lifecycle_type = False
         print("GO2_MAPPING " + json.dumps({
             "lifecycle_type_available": lifecycle_type,
-            "publishers": {topic: node.count_publishers(topic) for topic in mapping},
+            "publishers": {topic: node.count_publishers(topic) for topic in probes},
         }))
     topics = {"depth": None, "depth_info": None}
     types = {}
@@ -191,7 +205,12 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
                              and node.count_publishers(name)), None)
         types[role] = message_type
     alternatives = {}
-    if args.session_type != "capture":
+    if mapping:
+        alternatives.update(
+            map_pose=(ns + "/pose_out", MAP_POSES),
+            map_lifecycle=(ns + "/lifecycle", ("map/msg/MapLifecycle", "std_msgs/msg/String")),
+        )
+    elif args.session_type != "capture":
         alternatives.update(
             map_pose=("/robonix/map/pose", MAP_POSES),
             map_lifecycle=(args.map_lifecycle_topic, ("map/msg/MapLifecycle",)),
@@ -223,6 +242,8 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
         required.append("depth")
     if args.session_type != "capture":
         required.extend(("map", "map_pose", "tf", "tf_static", "map_lifecycle"))
+    if mapping:
+        required.extend(("scan", "slam_scan", "cloud_base", "mapping_odom"))
     missing = [role for role in required if not topics.get(role)]
     if missing:
         raise RuntimeError(f"GO2 必需的话题无发布者: {', '.join(missing)}")
@@ -249,6 +270,10 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
             if any(info.qos_profile.durability == DurabilityPolicy.TRANSIENT_LOCAL
                    for info in node.get_publishers_info_by_topic(topic)):
                 qos = latched
+                if mapping and topic.startswith(ns + "/"):
+                    # Reliable history is needed for the single retained /tf_static.
+                    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
             subscription = node.create_subscription(get_message(types[role]), topic, sample_callback(role), qos)
             probes.callback(node.destroy_subscription, subscription)
@@ -266,10 +291,15 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
             topics[role] = None
 
     lifecycle = samples.get("map_lifecycle")
+    if mapping and hasattr(lifecycle, "data"):
+        from types import SimpleNamespace
+        lifecycle = SimpleNamespace(**json.loads(lifecycle.data))
     if lifecycle is not None:
         expected_mode = "mapping" if args.session_type == "exploration" else "localization"
         if lifecycle.mode != expected_mode:
             raise RuntimeError(f"地图当前模式为 {lifecycle.mode}，本次需要 {expected_mode}")
+        if mapping and (lifecycle.map_id != args.map_id or lifecycle.generation != mapping.generation):
+            raise RuntimeError("独立建图会话身份已变化")
         if args.session_type == "patrol" and (
             lifecycle.map_id != args.map_id or lifecycle.generation != args.route["map_generation"]
         ):

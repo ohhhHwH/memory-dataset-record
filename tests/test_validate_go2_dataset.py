@@ -1,6 +1,7 @@
 """Small structural fixtures. The ROS regression exercises actual media decoding."""
 
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,29 @@ import unittest
 import yaml
 
 from scripts.extract_lidar import _write_pcd
-from scripts.validate_go2_dataset import validate_dataset
+from scripts.validate_go2_dataset import _explore_motion, validate_dataset
+
+
+class ExploreMotionTest(unittest.TestCase):
+    def test_step_evidence_requires_independent_bag_motion(self):
+        def step(i, action, t):
+            return dict(event="exploration_step", action=action, step=i,
+                        control=[dict(event="control_step_started", timestamp_ns=t),
+                                 dict(event="control_step_stopped", timestamp_ns=t+3)])
+        def pose(t, y, yaw):
+            return dict(t=t, x=0., y=y, qx=0., qy=0., qz=math.sin(yaw/2), qw=math.cos(yaw/2))
+        steps = [step(1, "forward", 0), step(2, "turn-right", 5)]
+        rows = [pose(i, i*.02, math.pi/2) for i in range(4)]
+        rows += [pose(i, .06, math.pi/2-.04*(i-4)) for i in range(4, 9)]
+        measured = _explore_motion(steps, rows)
+        self.assertAlmostEqual(measured[0]["forward_m"], .06)
+        self.assertAlmostEqual(measured[1]["yaw_rad"], -.12)
+        with self.assertRaisesRegex(ValueError, "未证实"):
+            _explore_motion(steps, [pose(i, 0., math.pi/2) for i in range(9)])
+        with self.assertRaisesRegex(ValueError, "样本不足"):
+            _explore_motion(steps, rows[:-2])
+        with self.assertRaisesRegex(ValueError, "未证实"):
+            _explore_motion([steps[0], step(2, "turn-left", 5)], rows)
 
 
 class ValidateGo2Dataset(unittest.TestCase):

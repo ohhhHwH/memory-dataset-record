@@ -3,6 +3,8 @@ import json
 import math
 import time
 
+from .floor import floor_filter
+from .self_filter import LegFilter
 from .guard import Pose, check_health, check_range, cloud_ranges, remote_active
 
 
@@ -24,12 +26,15 @@ class Monitor:
         self.node = node
         self.stamps, self.arrivals = {}, {}
         self.pose = self.sport = self.low = None
+        self.floor = floor_filter()
+        self.legs = LegFilter()
         self.clouds = []
         self.idle_since = None
         self.stop_only = stop_only
         self.operator_clear = operator_clear
         self.worker_active = False
         self.expected = None
+        self.tracking = None
         self.classic_requested = False
         self.classic_count = 0
         self.joint_limits = None
@@ -73,9 +78,12 @@ class Monitor:
         if api == 1008:
             self.move_seen = True
             data = json.loads(msg.parameter)
-            if self.expected is None or not all(
+            expected = self.expected
+            if getattr(self, "tracking", None) is not None:
+                expected = self.tracking.popleft()[1] if self.tracking else None
+            if expected is None or not all(
                     math.isclose(data[k], value, abs_tol=1e-6)
-                    for k, value in zip("xyz", self.expected)):
+                    for k, value in zip("xyz", expected)):
                 self.interference = True
 
     def advance(self, key, stamp):
@@ -101,6 +109,8 @@ class Monitor:
                     a.lost != b.lost for a, b in zip(self.low.motor_state[:12], msg.motor_state[:12])):
                 raise RuntimeError("关节通信丢包计数发生变化")
             self.low = msg
+            if hasattr(self, "legs"):
+                self.legs.update(msg)
             if self.joint_limits is not None:
                 for limits, joint in zip(self.joint_limits, msg.motor_state[:12]):
                     limits[0] = min(limits[0], joint.q)
@@ -131,7 +141,10 @@ class Monitor:
 
     def cloud(self, msg):
         if self.advance("cloud", timestamp(msg.header.stamp)):
-            self.clouds.append((time.monotonic(), cloud_ranges(msg)))
+            excluded = self.legs.classify(msg)
+            if self.floor:
+                excluded.update(self.floor.classify(msg))
+            self.clouds.append((time.monotonic(), cloud_ranges(msg, excluded)))
             self.clouds = self.clouds[-8:]
 
     def ranges(self):
@@ -157,7 +170,7 @@ class Monitor:
                 and now-self.arrivals.get("odom", -math.inf) <= .15)
 
     def summary(self):
-        return dict(mode=self.sport.mode, marker=self.sport.error_code,
+        return dict(floor_pairs=self.floor.count if self.floor else 0, mode=self.sport.mode, marker=self.sport.error_code,
                     height_m=round(self.sport.body_height, 3), battery_pct=self.low.bms_state.soc,
                     stopped=self.stopped(),
                     nearest_returns_m={k: round(v, 3) if math.isfinite(v) else None

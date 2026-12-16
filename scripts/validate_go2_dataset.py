@@ -12,10 +12,12 @@ import yaml
 
 if __package__:
     from .go2.control.guard import AXES, PAIRS
+    from .go2.explore import archive, launch as exploration
     from .go2.motion import Displacement, verify_result
     from .session_metadata import GO2_PLATFORM, MOTION_MIN_DISTANCE_M
 else:
     from go2.control.guard import AXES, PAIRS
+    from go2.explore import archive, launch as exploration
     from go2.motion import Displacement, verify_result
     from session_metadata import GO2_PLATFORM, MOTION_MIN_DISTANCE_M
 
@@ -174,6 +176,80 @@ def _sdk_control(root, meta, manifest, start, end):
     return result
 
 
+def _explore_motion(ledger, odometry):
+    """Independently check every SDK step against bag receive-time odometry."""
+    records = []
+    stream = iter(odometry)
+    for step in ledger:
+        if step["event"] == "navigation_leg" and step["move_seen"]:
+            action = "navigate"
+            begin, end = step["start_ns"], step["stop_ns"]
+        elif step["event"] == "exploration_step":
+            action = step["action"]
+            begin, end = [entry["timestamp_ns"] for entry in step["control"]
+                          if entry["event"] in ("control_step_started", "control_step_stopped")]
+        else:
+            continue
+        first = last = None
+        count = 0
+        for row in stream:
+            t = int(row["t"])
+            if t < begin:
+                continue
+            if t > end:
+                break
+            x, y, z, w = (float(row[k]) for k in ("qx", "qy", "qz", "qw"))
+            _require(.98 < x*x + y*y + z*z + w*w < 1.02, "探索里程计四元数异常")
+            pose = (float(row["x"]), float(row["y"]), math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
+            first = first or pose
+            last = pose
+            count += 1
+        _require(count >= 3, f"探索第 {step['step']} 段里程计样本不足")
+        dx, dy = last[0]-first[0], last[1]-first[1]
+        forward = dx*math.cos(first[2]) + dy*math.sin(first[2])
+        angle = math.remainder(last[2]-first[2], math.tau)
+        if action == "navigate":
+            lateral = dy*math.cos(first[2]) - dx*math.sin(first[2])
+            x, y, yaw = step["delta_xy_m_yaw_rad"]
+            ok = (math.hypot(forward-x, lateral-y) <= .05
+                  and abs(math.remainder(angle-yaw, math.tau)) <= .08
+                  and (step["outcome"] != "reached" or math.hypot(dx, dy) >= .02))
+        else:
+            sign = AXES[action][2]
+            ok = sign*angle >= .035 if sign else forward >= .02
+        _require(ok, f"探索第 {step['step']} 段录制轨迹未证实 {action}")
+        records.append(dict(step=step["step"], action=action, samples=count,
+                            forward_m=round(forward, 5), yaw_rad=round(angle, 5)))
+    return records
+
+
+def _navigation_poses(ledger, poses):
+    """Cross-check each claimed arrival against post-stop SLAM samples from the bag."""
+    if __package__:
+        from .go2.explore.mission import arrived
+    else:
+        from go2.explore.mission import arrived
+
+    samples = iter(poses)
+    for leg in ledger:
+        if leg["event"] != "navigation_leg" or leg["outcome"] != "reached":
+            continue
+        found = False
+        for row in samples:
+            t = int(row["t"])
+            if t < leg["stop_ns"]:
+                continue
+            if t > leg["timestamp_ns"]:
+                break
+            x, y, z, w = (float(row[k]) for k in ("qx", "qy", "qz", "qw"))
+            pose = (float(row["x"]), float(row["y"]), math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
+            if (arrived(pose, leg["goal"]) and math.dist(pose[:2], leg["pose"][:2]) <= .06
+                    and abs(math.remainder(pose[2]-leg["pose"][2], math.tau)) <= .06):
+                found = True
+                break
+        _require(found, f"地图轨迹未证实导航第 {leg['attempt']} 次到达")
+
+
 def _capture(root, report, require_motion):
     meta = yaml.safe_load((root / "meta.yaml").read_text(encoding="utf-8"))
     manifest = yaml.safe_load((root / "dataset_manifest.yaml").read_text(encoding="utf-8"))
@@ -250,6 +326,20 @@ def _round_trip(odom, start):
 
 def _check(root, report, require_motion, decode_media, require_round_trip):
     meta, manifest, start, end, require_motion = _capture(root, report, require_motion or require_round_trip)
+    if meta.get("init_map") or manifest.get("init_map"):
+        for key in ("session_id", "session_type", "map_id", "map_ref", "init_map", "map_snapshot"):
+            _require(meta[key] == manifest[key], f"建图清单与 meta.yaml 不一致 {key}")
+        with (root / "recording_events.jsonl").open(encoding="utf-8") as stream:
+            ledger = [e for e in map(json.loads, stream)
+                      if e["event"] not in ("capture_start", "capture_end", "recording_finalized")]
+        _require(exploration.result(ledger, meta, meta["init_map"]["step_limit"]) == meta["init_map"],
+                 "探索事件与汇总不符")
+        archive.verify(root, meta)
+        poses = archive.pose_summary(root, meta)
+        _require(poses == manifest["map_pose"], "map_pose.csv 记录数、大小或 SHA-256 不符")
+        report["init_map"] = meta["init_map"]
+        report["map_snapshot"] = meta["map_snapshot"]
+        report["map_pose"] = poses
 
     def rows(filename, time_key, *, session_id=True):
         with (root / filename).open(newline="", encoding="utf-8") as stream:
@@ -274,7 +364,15 @@ def _check(root, report, require_motion, decode_media, require_round_trip):
     _require(math.isfinite(tracker.maximum), "里程计位移非有限数")
     report["max_planar_displacement_m"] = tracker.maximum
     report["planar_motion_detected"] = moved if start is not None else None
-    report["motion_detected"] = (moved or "sdk_control" in report) if start is not None else None
+    if meta.get("motion_source") == "explore":
+        _require("init_map" in report, "探索运动缺少建图凭据")
+        report["explore_motion"] = _explore_motion(ledger, rows("odometry.csv", "t"))
+        _require(len(report["explore_motion"]) == report["init_map"]["steps"] > 0, "探索动作和轨迹数量不符")
+        if report["init_map"].get("navigation") == "nav2":
+            _navigation_poses(ledger, rows("map_pose.csv", "t"))
+    observed = any(abs(r["forward_m"]) >= .02 or abs(r["yaw_rad"]) >= .035
+                   for r in report.get("explore_motion", []))
+    report["motion_detected"] = (moved or "sdk_control" in report or observed) if start is not None else None
     counts["poses"] = sum(1 for _ in rows("base_link_pose.csv", "t", session_id=False))
 
     roles = {"go2": "imu", "mid360": "mid360_imu"}

@@ -194,7 +194,7 @@ def _odom_displacement(path: Path) -> float:
 
 
 def generate_manifest(output_dir: str, map_id: str, session_id: str, processing_exit: int = 0,
-                      motion_displacement: float | None = None) -> None:
+                      motion_displacement: float | None = None, map_pose: dict | None = None) -> None:
     """生成 dataset_manifest.yaml（附录 G 格式）。"""
     try:
         import yaml as _yaml
@@ -294,6 +294,8 @@ def generate_manifest(output_dir: str, map_id: str, session_id: str, processing_
         if metadata.get("schema_version"):
             manifest["session_id"] = metadata["session_id"]
             manifest["session_dir"] = session_id
+        if metadata.get("init_map"):
+            manifest.update(init_map=metadata["init_map"], map_snapshot=metadata["map_snapshot"], map_pose=map_pose)
         manifest["processing_status"] = "incomplete" if processing_exit else "complete"
         if motion_displacement is not None:
             manifest["max_planar_displacement_m"] = motion_displacement
@@ -330,7 +332,7 @@ def main():
     parser.add_argument("--bag-dir", default="", help="手动指定 rosbag2 目录（覆盖自动发现）")
     parser.add_argument("--output", default="", help="手动指定输出目录（覆盖自动发现）")
     parser.add_argument("--skip-existing", action="store_true", help="跳过已存在的输出文件")
-    parser.add_argument("--only", help="仅运行指定模块 (逗号分隔: odom,tf,images,depth,lidar,imu,visits,nodes)")
+    parser.add_argument("--only", help="仅运行指定模块 (逗号分隔: odom,tf,images,depth,lidar,imu,visits,map,nodes)")
     parser.add_argument("--mid360-window-ms", type=int, default=100, help="MID-360 UDP 点云的收包分帧窗口，毫秒")
     parser.add_argument("--sample-interval", type=float, default=2.0, help="记忆节点时间采样间隔(秒)")
     parser.add_argument("--sample-distance", type=float, default=0.5, help="记忆节点空间采样间隔(米)")
@@ -403,6 +405,21 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
         print("  ✗ GO2 会话未完成，保留原包供排查，跳过数据集组装", file=sys.stderr)
         return 1
     os.makedirs(output_dir, exist_ok=True)
+    init_map = is_go2 and metadata.get("init_map")
+    if init_map:
+        import yaml
+        if __package__:
+            from .go2.explore import archive
+        else:
+            from go2.explore import archive
+
+        try:
+            if map_id != metadata["map_id"]:
+                raise ValueError("--map 与实际建图的 map_id 不符")
+            archive.copy_to(Path(bag_dir), Path(output_dir), metadata)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, yaml.YAMLError) as exc:
+            print(f"  ✗ 无法组装建图存档: {exc}", file=sys.stderr)
+            return 1
     if is_go2:
         for name in ("meta.yaml", "route.yaml", "recording_events.jsonl", "control_events.jsonl"):
             source, destination = Path(bag_dir) / name, Path(output_dir) / name
@@ -413,6 +430,8 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
     all_modules = ["odom", "tf", "images", "depth", "lidar", "nodes"]
     if is_go2:
         all_modules.append("imu")
+        if init_map:
+            all_modules.append("map")
         if metadata.get("session_type") == "patrol":
             all_modules.append("visits")
     if args.only:
@@ -462,13 +481,20 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
                 exit_code = 1
 
     # ---- Phase 2: TF 轨迹 -------------------------------------------------
-    if "tf" in modules:
-        if args.skip_existing and check_exists(output_dir, skip_checks["tf"]):
+    map_pose = None
+    if "tf" in modules or "map" in modules:
+        if not init_map and args.skip_existing and check_exists(output_dir, skip_checks["tf"]):
             print("\n  ⏭ 跳过 TF (已存在)")
         else:
             rc = run_script("extract_tf.py", [bag_dir, output_dir], "TF 轨迹提取")
             if rc != 0:
                 exit_code = rc
+    if init_map and any(module in modules for module in ("map", "tf", "nodes")):
+        try:
+            map_pose = archive.pose_summary(Path(output_dir), metadata)
+        except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
+            print(f"  ✗ 地图位姿校验失败: {exc}", file=sys.stderr)
+            exit_code = 1
 
     # ---- Phase 3: 图像 ----------------------------------------------------
     if "images" in modules:
@@ -517,7 +543,8 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
 
     # ---- Phase 6-10: nodes 模块（含相机标定、视频编码、记忆节点等）--------
     if "nodes" in modules:
-        if args.skip_existing and check_exists(output_dir, skip_checks["nodes"]):
+        skip_nodes = args.skip_existing and check_exists(output_dir, skip_checks["nodes"])
+        if skip_nodes:
             print("\n  ⏭ 跳过 nodes 模块 (已存在)")
         else:
             # ---- Phase 6: 相机标定提取 ----------------------------------------
@@ -602,8 +629,9 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
                 if rc != 0:
                     exit_code = rc
 
-            # ---- Phase 10: 生成 dataset_manifest.yaml -------------------------
-            generate_manifest(output_dir, map_id, session_id, exit_code, motion_displacement)
+        # ---- Phase 10: 生成 dataset_manifest.yaml -------------------------
+        if not skip_nodes or init_map:
+            generate_manifest(output_dir, map_id, session_id, exit_code, motion_displacement, map_pose)
 
     # ---- 汇总 ---------------------------------------------------------
     print(f"\n{'='*60}")

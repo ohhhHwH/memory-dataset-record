@@ -23,6 +23,27 @@ def onboard_interface():
     return route["dev"]
 
 
+def claim_owner(iface):
+    """One lease across the entire explore run, including replanning pauses."""
+    name = b"\0robonix-go2-sport-owner-" + iface.encode()
+    inherited = os.environ.pop("GO2_EXPLORE_OWNER_FD", None)
+    if inherited is not None:
+        if int(inherited) < 3 or os.environ.get("GO2_RECORDER_PID") != str(os.getppid()):
+            raise RuntimeError("无效的探索监督进程")
+        owner = socket.socket(fileno=int(inherited))
+        if owner.type != socket.SOCK_DGRAM or owner.getsockname() != name:
+            owner.close()
+            raise RuntimeError("无效的探索控制权")
+        return owner
+    owner = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        owner.bind(name)
+    except OSError as exc:
+        owner.close()
+        raise RuntimeError("SDK 已被其他控制器占用，禁止双控") from exc
+    return owner
+
+
 def run(action, moves, *, operator_clear=False, classic=True, camera=False, frames_out=None):
     if moves and not operator_clear:
         raise RuntimeError("未确认现场净空")
@@ -33,11 +54,7 @@ def run(action, moves, *, operator_clear=False, classic=True, camera=False, fram
     os.environ.update(RMW_IMPLEMENTATION="rmw_cyclonedds_cpp", ROS_DOMAIN_ID="0", ROS_LOCALHOST_ONLY="0",
                       CYCLONEDDS_URI=f'<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="{iface}"/>'
                                      '</Interfaces></General></Domain></CycloneDDS>')
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as owner, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as cancel:
-        try:
-            owner.bind("\0robonix-go2-sport-owner-" + iface)
-        except OSError as exc:
-            raise RuntimeError("SDK 已被其他控制器占用，禁止双控") from exc
+    with claim_owner(iface) as owner, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as cancel:
         if moves:
             cancel.bind(CANCEL)
         import rclpy

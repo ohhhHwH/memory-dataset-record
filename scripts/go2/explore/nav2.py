@@ -1,0 +1,202 @@
+"""Private Humble Nav2 stack. Only a confirmed, active goal can feed the SDK."""
+from contextlib import contextmanager, ExitStack
+import math
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+
+from ..control.guard import Obstructed
+
+SERVERS = (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server"),
+           ("nav2_bt_navigator", "bt_navigator"), ("nav2_lifecycle_manager", "lifecycle_manager"))
+
+
+def check_install():
+    """Resolve binaries and plugins without launching any ROS nodes."""
+    try:
+        from ament_index_python.packages import get_package_prefix
+        from nav2_msgs.action import NavigateToPose
+
+        NavigateToPose.Goal()
+        for package, name in SERVERS:
+            program = Path(get_package_prefix(package)) / "lib" / package / name
+            if not program.is_file():
+                raise FileNotFoundError(program)
+        for package in ("nav2_behavior_tree", "nav2_costmap_2d", "nav2_navfn_planner",
+                        "nav2_regulated_pure_pursuit_controller"):
+            get_package_prefix(package)
+    except (ImportError, LookupError, OSError) as exc:
+        raise RuntimeError(f"未找到完整的 Humble Nav2 环境，请检查 ros-humble-navigation2 和 ROS 环境。{exc}") from exc
+
+
+def velocity(msg):
+    x, w = msg.linear.x, msg.angular.z
+    if (not math.isfinite(x) or not math.isfinite(w) or not 0 <= x <= .12
+            or any(v != 0 for v in (msg.linear.y, msg.linear.z, msg.angular.x, msg.angular.y))):
+        raise RuntimeError("Nav2 输出了无效或不支持的速度")
+    # Pure pursuit can exceed the yaw limit on tight curves. Scale both
+    # components so the curvature and the checked trajectory are preserved.
+    ratio = max(1., abs(w) / .25)
+    return x / ratio, w / ratio
+
+
+def _stop(processes):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        running = [proc for proc in processes if proc.poll() is None]
+        if not running:
+            break
+        for proc in running:
+            proc.send_signal(sig)
+        until = time.monotonic() + 1.5
+        for proc in running:
+            try:
+                proc.wait(timeout=max(.01, until-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+
+
+@contextmanager
+def launch_nav2(runtime):
+    from ament_index_python.packages import get_package_prefix
+    from geometry_msgs.msg import Twist
+    from nav2_msgs.action import NavigateToPose
+    from rclpy.action import ActionClient
+    from std_srvs.srv import Trigger
+
+    node, ns = runtime.node, runtime.slam.namespace
+    folder = Path(__file__).resolve().parent
+    with ExitStack() as stack:
+        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="go2-nav-")))
+        params = scratch / "nav2.yaml"
+        params.write_text((folder / "nav2.yaml").read_text().replace("__NS__", ns)
+                          .replace("__TREE__", str(folder / "navigate.xml")))
+        processes = []
+        stack.callback(_stop, processes)
+        topic = ns + "/tracking_velocity"
+        if node.count_publishers(topic):
+            raise RuntimeError("私有导航速度话题已占用")
+        for package, name in SERVERS:
+            program = Path(get_package_prefix(package)) / "lib" / package / name
+            args = [str(program), "--ros-args", "--params-file", str(params),
+                    "-r", "__ns:=" + ns, "-r", "/tf:=" + ns + "/tf",
+                    "-r", "/tf_static:=" + ns + "/tf_static",
+                    "-r", "cmd_vel:=" + topic, "-r", "/cmd_vel:=" + topic,
+                    "--log-level", "warn"]
+            processes.append(subprocess.Popen(args, stdin=subprocess.DEVNULL))
+        client = ActionClient(node, NavigateToPose, ns + "/navigate_to_pose")
+        stack.callback(client.destroy)
+        nav = Navigator(runtime, client, processes, topic)
+        sub = node.create_subscription(Twist, topic, nav.receive, 1)
+        stack.callback(node.destroy_subscription, sub)
+        active = node.create_client(Trigger, ns + "/lifecycle_manager/is_active")
+        stack.callback(node.destroy_client, active)
+        deadline = time.monotonic() + 24
+        while time.monotonic() < deadline:
+            nav.tick()
+            if active.service_is_ready() and client.server_is_ready() and node.count_publishers(topic):
+                if nav.wait(active.call_async(Trigger.Request()), 3.).success:
+                    nav.publisher = nav.publisher_id()
+                    yield nav
+                    return
+        raise RuntimeError("Nav2 未就绪，请检查依赖、TF、地图和生命周期")
+
+
+class Navigator:
+    def __init__(self, runtime, client, processes, topic):
+        self.rt, self.client, self.processes, self.topic = runtime, client, processes, topic
+        self.pending = self.publisher = None
+        self.enabled = False
+
+    def publisher_id(self):
+        endpoints = self.rt.node.get_publishers_info_by_topic(self.topic)
+        if (len(endpoints) != 1 or endpoints[0].node_name != "controller_server"
+                or endpoints[0].node_namespace != self.rt.slam.namespace):
+            raise RuntimeError("私有速度发布者缺失或非独占")
+        return bytes(endpoints[0].endpoint_gid)
+
+    def receive(self, msg):
+        if self.enabled:
+            self.pending = (time.monotonic(), velocity(msg))
+
+    def tick(self):
+        self.rt.tick()
+        if any(p.poll() is not None for p in self.processes):
+            raise RuntimeError("Nav2 节点已退出")
+
+    def wait(self, future, seconds):
+        deadline = time.monotonic() + seconds
+        while not future.done():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Nav2 未按时确认请求")
+            self.tick()
+        return future.result()
+
+    def _follow(self, stream, result, deadline):
+        from action_msgs.msg import GoalStatus
+
+        self.pending = None
+        self.enabled = True
+        first_by = time.monotonic() + 3.
+        last = None
+        try:
+            while not result.done():
+                self.tick()
+                if result.done():
+                    break
+                now = time.monotonic()
+                if now >= deadline or (last is None and now >= first_by):
+                    return "timeout", "Nav2 未按时下发速度或到达目标"
+                if last is not None and now-last > .18:
+                    raise RuntimeError("Nav2 速度流中断")
+                if not self.pending:
+                    continue
+                stamp, command = self.pending
+                self.pending = None
+                if now-stamp > .1 or self.publisher_id() != self.publisher:
+                    raise RuntimeError("过期或非独占的 Nav2 指令")
+                try:
+                    stream.send(*command)
+                except Obstructed as exc:
+                    return "blocked", str(exc)
+                last = stamp
+            status = result.result().status
+            if status == GoalStatus.STATUS_SUCCEEDED:
+                return "reached", ""
+            if status == GoalStatus.STATUS_ABORTED:
+                return "aborted", "Nav2 中止目标"
+            raise RuntimeError(f"非预期 Nav2 终态 {status}")
+        finally:
+            self.enabled = False
+            self.pending = None
+
+    def navigate(self, goal, driver, timeout):
+        """Arm the supervised stream first. Stop locally before waiting for cancellation."""
+        from action_msgs.msg import GoalStatus
+        from nav2_msgs.action import NavigateToPose
+
+        req = NavigateToPose.Goal()
+        req.pose.header.frame_id = "map"
+        p, q = req.pose.pose.position, req.pose.pose.orientation
+        p.x, p.y = goal[:2]
+        q.z, q.w = math.sin(goal[2]/2), math.cos(goal[2]/2)
+        result = None
+        try:
+            with driver.stream() as stream:
+                if not self.client.server_is_ready() or self.publisher_id() != self.publisher:
+                    raise RuntimeError("导航服务或控制发布者变化")
+                req.pose.header.stamp = self.rt.node.get_clock().now().to_msg()
+                handle = self.wait(self.client.send_goal_async(req), 1.)
+                if not handle.accepted:
+                    raise RuntimeError("Nav2 拒绝接收目标")
+                result = handle.get_result_async()
+                outcome, detail = self._follow(stream, result, time.monotonic()+timeout)
+        finally:
+            if result is not None and not result.done():
+                self.wait(handle.cancel_goal_async(), 2.)
+                terminal = self.wait(result, 3.).status
+                if terminal not in (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_ABORTED,
+                                     GoalStatus.STATUS_SUCCEEDED):
+                    raise RuntimeError("Nav2 未确认停止")
+        return dict(stream.receipt, outcome=outcome, detail=detail)

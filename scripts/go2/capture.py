@@ -106,7 +106,9 @@ def _wait_for_motion(node, odom_topic, receiver, bag, stopping, args, window, se
 
 def _record(session: Path, node, topics: dict, required: list, args, receiver, bind_ip: str | None,
             session_id: str) -> tuple[int, dict, dict]:
-    bag_topics = sorted({topic for topic in topics.values() if topic} | {"/tf", "/tf_static"})
+    mapping = getattr(args, "mapping", None)
+    extra_tf = set() if mapping else {"/tf", "/tf_static"}
+    bag_topics = sorted({topic for topic in topics.values() if topic} | extra_tf)
     ros_roles = [*required, *(role for role in MID360_PORTS if topics.get(role))]
     print(f"录制目录: {session}\n话题: {' '.join(bag_topics)}\n按 Ctrl-C 停止录制", flush=True)
     command = ["ros2", "bag", "record"]
@@ -162,15 +164,17 @@ def _record(session: Path, node, topics: dict, required: list, args, receiver, b
                 duration_ns = round(args.duration * 1e9) if args.duration else math.inf
                 if args.sdk_action:
                     duration_ns = record_control.TIMEOUT_NS
+                elif mapping:
+                    duration_ns = mapping.timeout_ns
                 deadline = start + duration_ns
                 end_ns = window["capture_start_ns"] + duration_ns
                 for packet in buffered:
                     save_packet(packet)
                 print(f"GO2_CAPTURE_STARTED {window['capture_start_ns']}", flush=True)
-                if args.sdk_action:
+                if args.sdk_action or mapping:
                     if stopping or bag.poll() is not None:
                         raise RuntimeError("录制已中止，未启动动作")
-                    control = record_control.start(session, args)
+                    control = mapping.begin(session) if mapping else record_control.start(session, args)
                 while not stopping and bag.poll() is None and (remaining := deadline - time.monotonic_ns()) > 0:
                     if control is not None and control.poll() is not None:
                         break
@@ -190,15 +194,17 @@ def _record(session: Path, node, topics: dict, required: list, args, receiver, b
                 elif stopping:
                     window["stop_reason"] = "signal"
                 elif control is not None:
+                    label = "初始化建图" if mapping else "SDK 动作"
                     if control.returncode is None:
-                        raise RuntimeError("SDK 动作超时，已请求停车")
+                        raise RuntimeError(f"{label}超时，已请求停车")
                     if control.returncode:
-                        raise RuntimeError(f"SDK 动作退出码 {control.returncode}")
-                    window["stop_reason"] = "control_finished"
+                        raise RuntimeError(f"{label}退出码 {control.returncode}")
+                    window["stop_reason"] = "mapping_finished" if mapping else "control_finished"
                 else:
                     window["stop_reason"] = "duration"
             except (RuntimeError, OSError, ValueError) as exc:
-                window["stop_reason"] = "control_failed" if args.sdk_action and start else "not_ready"
+                window["stop_reason"] = ("mapping_failed" if mapping and start else
+                                         "control_failed" if args.sdk_action and start else "not_ready")
                 window["error"] = str(exc)
                 print(str(exc), file=sys.stderr, flush=True)
             finally:

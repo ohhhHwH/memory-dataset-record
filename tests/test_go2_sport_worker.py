@@ -6,6 +6,7 @@ from pathlib import Path
 import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -170,6 +171,38 @@ class SportWorker(unittest.TestCase):
                 time.sleep(0.035)
             self.finish(proc, ok=True)
             self.assertTrue(0.19 <= time.monotonic() - start < 0.5)
+
+    def test_tracking_veto_before_first_move_still_confirms_stop(self):
+        with self.worker("track", 0, 30) as (proc, channel, _):
+            self.ready(proc)
+            channel.send(b"CLASSIC")
+            self.assertEqual(self.read(proc.stderr), b"CLASSIC 1")
+            self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
+            channel.send(b"STOP")
+            self.assertIn(b"moves=0", self.finish(proc, ok=True))
+
+    def test_tracking_accepts_new_bounded_commands_and_stops_on_loss(self):
+        for fault in ("none", "drop", "repeat", "before_classic", "reverse", "nan", "limit"):
+            with self.subTest(fault=fault), self.worker("track", 0, 30) as (proc, channel, _):
+                self.ready(proc)
+                if fault != "before_classic":
+                    channel.send(b"CLASSIC")
+                    self.assertEqual(self.read(proc.stderr), b"CLASSIC 1")
+                    self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
+                v = {"reverse": -.1, "nan": float("nan"), "limit": .121}.get(fault, .1)
+                packet = struct.pack("=Qff", time.monotonic_ns(), v, .2)
+                channel.send(packet)
+                if fault in ("none", "drop", "repeat"):
+                    self.assertEqual(self.read(proc.stderr), b"MOVE 0.1 0 0.2")
+                    if fault == "repeat":
+                        channel.send(packet)
+                    if fault == "none":
+                        channel.send(struct.pack("=Qff", time.monotonic_ns(), 0., 0.))
+                        self.assertEqual(self.read(proc.stderr), b"STOP")
+                        channel.send(struct.pack("=Qff", time.monotonic_ns(), 0., -.22))
+                        self.assertEqual(self.read(proc.stderr), b"MOVE 0 0 -0.22")
+                        channel.send(b"STOP")
+                self.finish(proc, ok=fault == "none")
 
     def test_reject_before_sdk_init(self):
         for options in [dict(owner="missing"), dict(owner="wrong"), dict(socket_type=socket.SOCK_STREAM),

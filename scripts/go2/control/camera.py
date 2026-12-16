@@ -1,5 +1,6 @@
 """Short-window front camera observations. No control decisions on individual frames."""
 from collections import deque
+import os
 from pathlib import Path
 import socket
 import struct
@@ -77,14 +78,17 @@ class FrontCamera:
             self.last_stamp = stamp
             self.frames.append((stamp, gray))
 
-    def start(self, stack, node, spin, deploy, interface):
+    def start(self, stack, node, spin, deploy, interface, *, recording=False):
         from rclpy.qos import ReliabilityPolicy, QoSProfile
         from sensor_msgs.msg import Image
         from ..sensors import start_camera_daemon
-        deadline = time.monotonic() + 1.6
+        recording = recording or bool(os.environ.get("GO2_RECORDER_PID"))
+        deadline = time.monotonic() + (5. if recording else 1.6)
         while time.monotonic() < deadline and not node.count_publishers(TOPIC):
             spin()
         if not node.count_publishers(TOPIC):
+            if recording:
+                raise RuntimeError("未发现录制器的前摄话题，停止本次运动")
             scratch = Path(stack.enter_context(TemporaryDirectory(prefix="go2-view-")))
             path = start_camera_daemon(stack, deploy, scratch, interface, 0, 10)
             deadline = time.monotonic() + 4

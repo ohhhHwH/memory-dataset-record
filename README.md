@@ -1,6 +1,8 @@
-# GO2 短动作控制与双雷达场景录制
+# GO2 前沿探索、运动控制与双雷达场景录制
 
-[控制和联动录制指南](docs/go2-sdk-move.md) · [现场录制与数据格式](docs/方案/5-GO2巡检录制流程.md)
+[1. 初始化建图录制](docs/go2-init-map.md) · [控制和联动录制指南](docs/go2-sdk-move.md) · [现场录制与数据格式](docs/方案/5-GO2巡检录制流程.md)
+
+全程探索需要 ROS 2 Humble 的 Nav2、slam_toolbox 和重新构建的 SDK2 工作进程。用 `./bin/go2_init_map.sh --explore-all` 只检查起点并导出局部观测。确认场地封闭、无外接线、净空并有急停看护后，执行 `./bin/go2_init_map.sh --explore-all --confirm-clear` 会启动私有 Nav2，持续跟踪前沿目标、避障、重规划，并自动录制、导出和校验。最终检查 `GO2_RESULT`，`BLOCKED` 表示未完成探索。
 
 在 GO2 Jetson 上先执行 `./bin/go2_move.sh build`。用 `./bin/go2_move.sh check --camera` 核对相机、姿态、点云和各方向限制。
 用 `./bin/go2_move.sh turn-pair --camera` 预览左右转。普通动作命令默认只预览，实机执行条件见指南。
@@ -13,7 +15,8 @@
 | `bin/` | 保持原有录制入口，加载平台 ROS 环境 |
 | `scripts/record_go2.py` | 参数、会话锁、元数据和事件 |
 | `scripts/go2/` | 传感器发现、时间窗、位移判定和工作站首测协调 |
-| `scripts/go2/control/` | 动作规划、姿态与停车检查、前摄和视觉运动估计 |
+| `scripts/go2/explore/` | 独立 SLAM、Robonix 前沿选点、Nav2 跟踪、短步测试与地图存档 |
+| `scripts/go2/control/` | 机身与腿部回波过滤、速度监督、姿态与停车检查、前摄和视觉运动估计 |
 | `scripts/go2/record_control.py` | rosbag2 就绪后启动 SDK 动作并联动结束 |
 | `sdk/go2/` | C++17 官方 SDK2 客户端、速度上限和心跳超时停车 |
 | `scripts/assemble_dataset.py`、`scripts/extract_*.py` | 组装原包，分别输出两套点云、两路 IMU、相机、轨迹与记忆节点 |
@@ -26,10 +29,11 @@
 
 ## 离线自测
 
-完整单测需 Linux、Python 3.10 以上、PyYAML、g++、NumPy 和 OpenCV。缺少视觉依赖时跳过视觉测试。集成测试需要 Docker 和包含 ROS 2 Humble、CycloneDDS、OpenCV 及 PyYAML 的本地镜像，默认使用 `robonix-mapping:latest`，可通过 `GO2_TEST_IMAGE` 指定。测试容器使用 `--network none`，只生成合成传感器数据。测试会打印临时证据目录。
+完整单测需 Linux、Python 3.10 以上、PyYAML、g++、NumPy 和 OpenCV。缺少视觉依赖时跳过视觉测试。集成测试需要 Docker 和包含 ROS 2 Humble、CycloneDDS、slam_toolbox、Nav2、OpenCV 及 PyYAML 的本地镜像，默认使用 `robonix-mapping:latest`，可通过 `GO2_TEST_IMAGE` 指定。测试容器使用 `--network none`，只生成合成传感器数据。测试会打印临时证据目录。
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'
+./tests/run_go2_init_map.sh
 ./tests/run_go2_ros.sh
 ```
 

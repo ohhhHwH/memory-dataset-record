@@ -1,0 +1,151 @@
+"""Bridge a single Nav2 goal to SDK2 through the existing supervised socket."""
+from collections import deque
+from contextlib import contextmanager, ExitStack, suppress
+import math
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import time
+
+from .camera import FrontCamera
+from .guard import Obstructed, TURN_DRIFT_M, check_range
+from .session import Session, WORKER, worker_env
+from .state import Monitor
+from ..drive import onboard_interface
+from ..motion import check_idle, inspect_graph
+
+
+@contextmanager
+def tracking_driver(runtime):
+    if not runtime.args.confirm_clear or runtime.owner is None or runtime.stop_socket is None:
+        raise RuntimeError("连续跟踪缺少控制权、停车通道或现场确认")
+    check_idle(inspect_graph(runtime.node))
+    deploy = Path(os.getenv("GO2_DEPLOY_DIR", Path.home()/".local/share/robonix-console/deployments/default"))
+    monitor = Monitor(runtime.node, deploy)
+    session = Session(monitor, runtime.tick, runtime.owner, runtime.stop_socket, onboard_interface())
+    with ExitStack() as stack:
+        session.camera = FrontCamera()
+        session.camera.start(stack, runtime.node, runtime.tick, deploy, session.iface, recording=True)
+        session.preflight(None)
+        yield TrackingDriver(runtime, session)
+
+
+class TrackingDriver:
+    """Keep subscriptions warm. One watchdog and verified stop per navigation leg."""
+
+    def __init__(self, runtime, session):
+        self.rt, self.session = runtime, session
+
+    def reserve(self):
+        return self.session.m.low.bms_state.soc <= 26
+
+    @contextmanager
+    def stream(self):
+        s = self.session
+        m = s.m
+        self.rt.check()
+        check_idle(inspect_graph(self.rt.node))
+        m.validate()
+        if not m.stopped() or m.writers() != s.baseline:
+            raise RuntimeError("跟踪前底盘未停稳或发布者变化")
+        m.move_seen, m.stop_count, m.classic_count = False, 0, 0
+        m.tracking = deque()
+        m.worker_active = True
+        channel, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        cmd = [str(WORKER), s.iface, "track", "0", "180"]
+        with channel, child, subprocess.Popen(cmd, stdin=child, stdout=subprocess.PIPE, bufsize=0,
+                                               pass_fds=(s.owner.fileno(),), env=worker_env(s.owner)) as proc:
+            child.close()
+            channel.setblocking(False)
+            try:
+                writers = s.prepare(channel, proc, None, s.baseline)
+                stream = TrackingStream(self.rt, s, channel, writers)
+                yield stream
+            finally:
+                with suppress(OSError):
+                    channel.send(b"STOP")
+                channel.close()
+                try:
+                    out = proc.communicate(timeout=3)[0]
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    raise RuntimeError("跟踪工作进程未确认停车")
+                m.idle_since = None
+                deadline = time.monotonic() + 2.5
+                while time.monotonic() < deadline and not m.stopped():
+                    s.spin()
+                m.worker_active = False
+                if b"STOPPED" not in out.splitlines() or not m.stopped():
+                    raise RuntimeError("跟踪缺少 SDK 停车或里程计静止确认")
+            # A lost RPC, unobserved Move, or another controller's stop cannot
+            # be downgraded to a retryable navigation failure.
+            m.validate()
+            s.camera.fresh()
+            if (proc.returncode or m.tracking or m.stop_count != stream.stops+1
+                    or m.move_seen != bool(stream.commands)):
+                raise RuntimeError("跟踪控制回执异常，停止探索")
+            m.tracking = None
+            stream.receipt = dict(start_ns=stream.start_ns, stop_ns=time.time_ns(),
+                                  stopped=True, sdk_stop_ack=True, sdk_exit=proc.returncode,
+                                  move_seen=m.move_seen, commands=stream.commands,
+                                  delta_xy_m_yaw_rad=list(stream.initial.delta(m.pose)))
+
+
+class TrackingStream:
+    def __init__(self, runtime, session, channel, writers):
+        self.rt, self.s, self.channel, self.writers = runtime, session, channel, writers
+        self.initial, self.start_ns = session.m.pose, time.time_ns()
+        self.commands, self.stops, self.moving = 0, 1, False
+        self.origin = self.initial
+        self.since = self.last = time.monotonic()
+        self.v = self.w = self.travel = self.rotation = 0.
+
+    def check_progress(self, pose, now):
+        """Compare short-window odometry with the previous commands, including curves."""
+        self.travel += self.v * (now-self.last)
+        self.rotation += self.w * (now-self.last)
+        self.last = now
+        dx, dy, angle = self.origin.delta(pose)
+        if (dx < -.025 or abs(dy) > .055 or math.hypot(dx, dy) > self.travel + TURN_DRIFT_M
+                or abs(angle) > abs(self.rotation) + .18
+                or (abs(self.rotation) > .05 and angle*math.copysign(1., self.rotation) < -.045)):
+            raise RuntimeError("跟踪实际位移、漂移或转向与指令不符")
+        if now-self.since >= .6:
+            self.origin, self.since = pose, now
+            self.travel = self.rotation = 0.
+
+    def send(self, v, w):
+        m = self.s.m
+        self.rt.check()
+        m.validate()
+        self.s.camera.fresh()
+        if (not 0 <= v <= .12 or not abs(w) <= .25 or m.writers() != self.writers
+                or m.stop_count > self.stops or (m.tracking and time.monotonic()-m.tracking[0][0] > .15)):
+            raise RuntimeError("跟踪速度、发布者或运动回执异常")
+        if m.pose.speed > .30 or abs(m.pose.omega) > .55:
+            raise RuntimeError("跟踪期间里程计速度异常")
+        self.check_progress(m.pose, time.monotonic())
+        if v or w:
+            if m.low.bms_state.soc <= 26:
+                raise Obstructed("已到电量保留值")
+            if m.stop_count != self.stops:
+                raise RuntimeError("缺少中途停车反馈")
+            ranges = m.ranges()
+            for action in (("forward",) if v else ()) + (("turn-left" if w > 0 else "turn-right",) if w else ()):
+                check_range(ranges, action)
+                self.rt.slam.check_clearance(action)
+            self.rt.slam.check_sweep(v, w)
+            self.commands += 1
+            self.moving = True
+            m.tracking.append((time.monotonic(), (v, 0., w)))
+        elif self.moving:
+            self.stops += 1
+            self.moving = False
+        self.channel.send(struct.pack("=Qff", time.monotonic_ns(), v, w))
+        self.v, self.w = v, w

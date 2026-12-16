@@ -69,9 +69,11 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
 
     metadata = load_session_metadata(bag_dir)
     is_go2 = metadata.get("platform") == GO2_PLATFORM
+    tf_topic = session_topic(metadata, "tf") or "/tf"
+    static_topic = session_topic(metadata, "tf_static") or "/tf_static"
     map_topic = session_topic(metadata, "map_pose")
     map_count = 0
-    counts = {"/tf": 0, "/tf_static": 0}
+    counts = {tf_topic: 0, static_topic: 0}
     pose_count = 0
 
     with ExitStack() as stack:
@@ -102,7 +104,7 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
 
         while reader.has_next():
             topic_name, msg_data, timestamp = reader.read_next()
-            if topic_name != "/tf_static" and not capture_contains(metadata, timestamp):
+            if topic_name != static_topic and not capture_contains(metadata, timestamp):
                 continue
             if map_writer and topic_name == map_topic:
                 message = deserialize_message(msg_data, map_class)
@@ -115,7 +117,7 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
                                      map_topic, p.x, p.y, p.z, q.x, q.y, q.z, q.w])
                 map_count += 1
                 continue
-            if topic_name not in ("/tf", "/tf_static"):
+            if topic_name not in counts:
                 continue
 
             tf_msg: TFMessage = deserialize_message(msg_data, TFMessage)
@@ -134,7 +136,7 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
                 ])
 
                 # 提取 base_link 轨迹（欧拉角格式）
-                odom_pose = topic_name == "/tf" and (
+                odom_pose = topic_name == tf_topic and (
                     not metadata.get("schema_version") or transform.header.frame_id.lstrip("/") == "odom"
                 )
                 if transform.child_frame_id == "base_link" and (not is_go2 or odom_pose):
@@ -176,7 +178,7 @@ def extract_tf(bag_dir: str, output_dir: str) -> dict:
                 pose_count += 1
             print(f"位姿来源: {odom_topic} ({pose_count} 条)")
 
-    print(f"✓ TF 全部变换: {counts['/tf'] + counts['/tf_static']} 条 → {tf_csv}")
+    print(f"✓ TF 全部变换: {sum(counts.values())} 条 → {tf_csv}")
     print(f"  base_link 轨迹: → {trajectory_csv}")
     if map_topic and not map_count:
         raise ValueError("时间窗内没有坐标系为 map 的定位样本")

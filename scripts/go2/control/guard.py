@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import math
 import struct
 
+from .self_filter import body_mask
+
 
 AXES = {
     "forward": (1, 0, 0), "backward": (-1, 0, 0),
@@ -75,7 +77,7 @@ def progress(origin, pose, action):
     return along
 
 
-def cloud_ranges(msg):
+def cloud_ranges(msg, floor=()):
     """Nearest non-floor returns in each short swept corridor, in base_link."""
     if (msg.header.frame_id != "base_link" or msg.height != 1 or msg.is_bigendian
             or msg.point_step < 12 or len(msg.data) < msg.width*msg.point_step
@@ -88,10 +90,12 @@ def cloud_ranges(msg):
         x, y, z = struct.unpack_from("<fff", msg.data, i)
         if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
             continue
-        if abs(x) <= .35 and abs(y) <= .22:
+        if body_mask(x, y, z):
             continue
         valid += 1
         if not -.21 < z < .45:
+            continue
+        if floor and i // msg.point_step in floor:
             continue
         radius = min(radius, math.hypot(x, y))
         if abs(y) < .36:
@@ -109,19 +113,26 @@ def cloud_ranges(msg):
     return dict(zip(AXES, (front, back, left, right, radius, radius)))
 
 
+class Obstructed(RuntimeError):
+    """A live, valid measurement vetoed this direction."""
+
+
 def check_range(ranges, action, *, operator_clear=False):
     # Never infer that the rear blind spot is free from an absent return.
-    if not math.isfinite(ranges[action]) and not operator_clear:
-        raise RuntimeError("该方向无有效回波，需要现场检查盲区")
+    if ranges[action] == math.inf and not operator_clear:
+        raise Obstructed("该方向无有效回波，需要现场检查盲区")
+    if math.isnan(ranges[action]):
+        raise RuntimeError("近场距离无效")
     limit = (.72 if action in ("forward", "backward") else
              TURN_RADIUS_M if action.startswith("turn-") else .56)
     if ranges[action] < limit:
-        raise RuntimeError(f"{action} 近场回波 {ranges[action]:.3f} m，停止")
+        raise Obstructed(f"{action} 近场回波 {ranges[action]:.3f} m，停止")
 
 
 def check_health(sport, low, allowed_modes, allowed_markers):
     if sport.mode not in allowed_modes or sport.error_code not in allowed_markers:
-        raise RuntimeError(f"未审核的运动状态 mode={sport.mode} marker={sport.error_code}")
+        raise RuntimeError(f"未审核的运动状态 mode={sport.mode} marker={sport.error_code} "
+                           f"机身高度 {sport.body_height:.3f} m，请检查是否已站稳")
     roll, pitch, _ = sport.imu_state.rpy
     if not (.24 <= sport.body_height <= .40 and abs(roll) < .24 and abs(pitch) < .24):
         raise RuntimeError("机身高度或倾角异常")
