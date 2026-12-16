@@ -338,12 +338,21 @@ def _deliver_map(session: Path, map_id: str) -> int:
                    raw=str(session), map=str(destination / "map/occupancy.yaml"),
                    validation=str(destination / "validation.json"))
     if result.get("navigation") == "nav2":
+        evidence = report["navigation_summary"]
+        complete = complete and evidence["complete"] and report["planar_motion_detected"]
+        summary.update(status="PASS" if complete else "BLOCKED",
+                       commanded_legs=evidence["commanded_legs"], steps=evidence["translation_legs"],
+                       verified_frontiers=evidence["verified_frontiers"],
+                       max_planar_displacement_m=report["max_planar_displacement_m"])
         summary.update({k: result[k] for k in ("navigation", "strategy", "attempts", "goals_reached")})
     (destination / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                              encoding="utf-8")
     print("GO2_RESULT " + json.dumps(summary, ensure_ascii=False))
     if not complete:
-        print(f"探索未完成，已验证 {result['steps']} 步，导出局部地图和录制数据。原因 {result['reason']}", file=sys.stderr)
+        progress = (f"尝试 {summary['attempts']} 次，发出运动指令 {summary['commanded_legs']} 段，"
+                    f"里程计确认平移 {summary['steps']} 段，到达前沿 {summary['goals_reached']} 个"
+                    if result.get("navigation") == "nav2" else f"完成 {result['steps']} 段动作")
+        print(f"探索未完成，{progress}。仅导出局部地图和录制数据。原因 {result['reason']}", file=sys.stderr)
         return 2
     return 0
 

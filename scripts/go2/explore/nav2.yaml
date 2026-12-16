@@ -47,7 +47,9 @@ __NS__:
         use_rotate_to_heading: true
         rotate_to_heading_min_angle: 0.42
         rotate_to_heading_angular_vel: 0.22
-        max_angular_accel: 0.8
+        # Allow RPP to request its 0.22 rad/s target from rest at 20 Hz.
+        # The bridge ramps consecutive pivot commands at 0.8 rad/s².
+        max_angular_accel: 4.4
         allow_reversing: false
         transform_tolerance: 0.25
 

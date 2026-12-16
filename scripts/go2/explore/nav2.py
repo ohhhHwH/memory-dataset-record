@@ -42,6 +42,21 @@ def velocity(msg):
     return x / ratio, w / ratio
 
 
+def pivot_command(command, previous, dt):
+    """Ramp only a stationary turn, using the last command we actually sent.
+
+    RPP uses measured yaw speed as its starting point on every tick. At
+    standstill this can yield the same tiny first step indefinitely. Never
+    amplify its request, change a curve's radius or delay a stop.
+    """
+    v, w = command
+    if v or not w:
+        return command
+    start = abs(previous) if previous*w > 0 else 0.
+    limit = start + .8 * min(.05, max(0., dt))
+    return v, math.copysign(min(abs(w), limit), w)
+
+
 def _stop(processes):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         running = [proc for proc in processes if proc.poll() is None]
@@ -170,6 +185,7 @@ class Navigator:
         self.enabled = True
         first_by = time.monotonic() + 3.
         last = None
+        pivot = 0.
         try:
             while not result.done():
                 self.tick()
@@ -189,7 +205,9 @@ class Navigator:
                 if now-stamp > .1 or self.publisher_id() != self.publisher:
                     raise RuntimeError("过期或非独占的 Nav2 指令")
                 try:
-                    stream.send(*command)
+                    v, w = pivot_command(command, pivot, .05 if last is None else stamp-last)
+                    stream.send(v, w)
+                    pivot = w if not v else 0.
                 except Obstructed as exc:
                     if getattr(self.rt.slam, "_correction_fault", None):
                         return "relocalized", str(exc)

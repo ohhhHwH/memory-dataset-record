@@ -193,6 +193,8 @@ def _explore_motion(ledger, odometry):
             continue
         first = last = None
         count = 0
+        travel = Displacement()
+        translated = False
         # A sparse bag's first sample past this stop may already be the
         # first sample of the next leg. Keep it until that window is read.
         while pending is not None and int(pending["t"]) <= end:
@@ -205,6 +207,8 @@ def _explore_motion(ledger, odometry):
             pose = (float(row["x"]), float(row["y"]), math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
             first = first or pose
             last = pose
+            travel.observe(*pose[:2])
+            translated = translated or travel.moved
             count += 1
         _require(count >= 3, f"探索第 {step['step']} 段里程计样本不足")
         dx, dy = last[0]-first[0], last[1]-first[1]
@@ -227,7 +231,23 @@ def _explore_motion(ledger, odometry):
         _require(ok, f"探索第 {step['step']} 段录制轨迹未证实 {action}")
         records.append(dict(step=step["step"], action=action, samples=count,
                             forward_m=round(forward, 5), yaw_rad=round(angle, 5)))
+        if action == "navigate":
+            plan = ledger[idx-1]
+            records[-1].update(attempt=step["attempt"], outcome=step["outcome"],
+                               reason=plan["reason"], lateral_m=round(lateral, 5),
+                               max_displacement_m=travel.maximum,
+                               translated=translated and plan["reason"] != "sweep")
     return records
+
+
+def _navigation_summary(result, records):
+    """Keep the raw ledger's command indices independent of measured translations."""
+    translated = [r for r in records if r["translated"]]
+    arrived = sum(r["outcome"] == "reached" and r["reason"] == "frontier" for r in translated)
+    complete = (result["status"] == "PASS" and result["reason"] in ("visited", "no_frontiers")
+                and result["goals_reached"] > 0 and arrived > 0)
+    return dict(commanded_legs=len(records), translation_legs=len(translated),
+                verified_frontiers=arrived, complete=complete)
 
 
 def _navigation_poses(ledger, poses):
@@ -377,7 +397,12 @@ def _check(root, report, require_motion, decode_media, require_round_trip):
         _require(len(report["explore_motion"]) == report["init_map"]["steps"] > 0, "探索动作和轨迹数量不符")
         if report["init_map"].get("navigation") == "nav2":
             _navigation_poses(ledger, rows("map_pose.csv", "t"))
-    observed = any(abs(r["forward_m"]) >= .02 or abs(r["yaw_rad"]) >= .035
+    if report.get("init_map", {}).get("navigation") == "nav2":
+        nav = _navigation_summary(report["init_map"], report.get("explore_motion", []))
+        report["navigation_summary"] = nav
+        if report["init_map"]["status"] == "PASS":
+            _require(nav["complete"] and moved, "缺少到达探索前沿的持续平移证据")
+    observed = any(r.get("translated", abs(r["forward_m"]) >= .02) or abs(r["yaw_rad"]) >= .035
                    for r in report.get("explore_motion", []))
     report["motion_detected"] = (moved or "sdk_control" in report or observed) if start is not None else None
     counts["poses"] = sum(1 for _ in rows("base_link_pose.csv", "t", session_id=False))
@@ -428,10 +453,16 @@ def _check(root, report, require_motion, decode_media, require_round_trip):
         report["round_trip"] = _round_trip(rows("odometry.csv", "t"), start)
 
 
-def validate_dataset(root: Path, *, require_motion=False, decode_media=False, require_round_trip=False) -> dict:
+def validate_dataset(root: Path, *, require_motion=False, decode_media=False, require_round_trip=False,
+                     require_complete_exploration=False) -> dict:
+    decode_media = decode_media or require_complete_exploration
     report = {"ok": False, "dataset": str(root), "decode_media": decode_media}
     try:
         _check(root.resolve(), report, require_motion, decode_media, require_round_trip)
+        if require_complete_exploration:
+            _require(report.get("navigation_summary", {}).get("complete") is True
+                     and report.get("planar_motion_detected") is True,
+                     "未完成 Nav2 探索，需核实持续平移、前沿到达和探索终态")
         report["ok"] = True
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, RuntimeError,
             OverflowError, csv.Error, yaml.YAMLError) as exc:
@@ -443,10 +474,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path, help="包含 dataset_manifest.yaml 的会话目录")
     parser.add_argument("--require-motion", action="store_true", help="要求录制窗内连续 3 条里程计样本的水平位移均达 4 cm")
+    parser.add_argument("--require-complete-exploration", action="store_true",
+                        help="验收完整 Nav2 探索，核实前沿到达、持续平移、探索终态并解码媒体")
     parser.add_argument("--require-round-trip", action="store_true", help="验证 3 秒窗内先前进后倒退，各约 1.5 秒且至少 4 cm")
     parser.add_argument("--decode-media", action="store_true", help="使用 OpenCV 解码每帧 PNG 和视频并核对帧数")
     args = parser.parse_args()
     result = validate_dataset(args.session, require_motion=args.require_motion, decode_media=args.decode_media,
-                              require_round_trip=args.require_round_trip)
+                              require_round_trip=args.require_round_trip,
+                              require_complete_exploration=args.require_complete_exploration)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     raise SystemExit(0 if result["ok"] else 1)

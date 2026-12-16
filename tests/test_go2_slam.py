@@ -19,6 +19,40 @@ from scripts.go2.control.guard import Pose
 
 
 class SlamUnit(unittest.TestCase):
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_isolated_low_hit_stays_in_live_scan_but_needs_support_in_map(self):
+        import numpy as np
+        from scripts.go2.control.guard import Obstructed, check_range, cloud_ranges
+
+        still = Pose(0., 0., 0., 0., 0.)
+        def sample(*extra):
+            points = [(math.cos(i*.1), math.sin(i*.1), 0.) for i in range(40)] + list(extra)
+            cloud = NS(header=NS(frame_id="base_link"), height=1, point_step=12,
+                       is_bigendian=False, width=len(points), data=np.array(points, "<f4").tobytes(),
+                       fields=[NS(name=n, offset=i*4, datatype=7) for i, n in enumerate("xyz")])
+            hits = np.full(BEAMS, np.inf, dtype=np.float32)
+            scan = _project(cloud, low_hits=hits)
+            return cloud, scan, hits
+
+        # Actual single right-rear ray from the blocked exploration recording.
+        hit = (-.1706, -.3745, -.2074)
+        cloud, scan, low = sample(hit)
+        beam = 131
+        slam = Slam(None, "/go2_init_unit")
+        first = slam._mapping_ranges(0, still, scan, low)
+        self.assertAlmostEqual(scan[beam], .4115, places=3)
+        self.assertTrue(math.isinf(first[beam]))
+        with self.assertRaises(Obstructed):
+            check_range(cloud_ranges(cloud), "turn-left")
+        self.assertEqual(slam._mapping_ranges(60_000_000, still, scan, low)[beam], scan[beam])
+        self.assertTrue(math.isinf(slam._mapping_ranges(500_000_000, still, scan, low)[beam]))
+        moved = Pose(.12, 0., 0., .1, 0.)
+        self.assertTrue(math.isinf(slam._mapping_ranges(550_000_000, moved, scan, low)[beam]))
+        for extra in ((hit, (-.18, -.373, -.20)), ((hit[0], hit[1], -.10),)):
+            slam = Slam(None, "/go2_init_unit")
+            _, scan, low = sample(*extra)
+            self.assertEqual(slam._mapping_ranges(0, still, scan, low)[beam], scan[beam])
+
     @unittest.skipUnless(find_spec("numpy") and find_spec("sensor_msgs"), "ROS messages required")
     def test_sparse_xyz_scan_still_vetoes_clearance_without_publishing_a_map_scan(self):
         from nav_msgs.msg import Odometry

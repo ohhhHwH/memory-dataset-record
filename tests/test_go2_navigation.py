@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from scripts.go2.control.guard import Obstructed, Pose
 from scripts.go2.control.tracking import TrackingStream
 from scripts.go2.explore import launch, mission, nav2
-from scripts.validate_go2_dataset import _explore_motion, _navigation_poses
+from scripts.validate_go2_dataset import _explore_motion, _navigation_poses, _navigation_summary
 
 
 def twist(v, w, lateral=0.):
@@ -20,6 +20,17 @@ def twist(v, w, lateral=0.):
 
 
 class Bridge(unittest.TestCase):
+    def test_pivot_starts_from_rest_without_exceeding_nav2_or_delaying_a_stop(self):
+        w = 0.
+        for i in range(1, 9):
+            v, w = nav2.pivot_command((0., -.22), w, .05)
+            self.assertEqual(v, 0.)
+            self.assertAlmostEqual(w, -min(i*.04, .22))
+        self.assertAlmostEqual(nav2.pivot_command((0., .22), w, .15)[1], .04)
+        self.assertAlmostEqual(nav2.pivot_command((0., -.22), -.04, .01)[1], -.048)
+        for command in ((.08, .15), (0., 0.), (0., -.008)):
+            self.assertEqual(nav2.pivot_command(command, w, .05), command)
+
     def test_pose_jitter_does_not_starve_nav2_and_corrections_replan(self):
         from scripts.go2.explore.worker import Runtime
         import time
@@ -139,6 +150,28 @@ class NavigationPlanning(unittest.TestCase):
 
 
 class Mission(unittest.TestCase):
+    def test_stationary_move_requests_do_not_count_as_travel(self):
+        # Reproduce the sustained Move stream and millimetre odometry drift
+        # observed on the board. Even a single outlier is not sustained travel.
+        leg = dict(event="navigation_leg", move_seen=True, step=1, attempt=1,
+                   start_ns=1, stop_ns=8, commands=192, outcome="aborted",
+                   delta_xy_m_yaw_rad=[.005, 0., .018])
+        ledger = [dict(reason="frontier", event="frontier_plan"), leg]
+        def measure(xs):
+            return _explore_motion(ledger, [dict(t=i+1, x=x, y=0., qx=0., qy=0., qz=0., qw=1.)
+                                             for i, x in enumerate(xs)])
+        records = measure([0., .004, .0103, .05, .005])
+        result = dict(status="BLOCKED", reason="unreachable", goals_reached=0)
+        self.assertEqual(_navigation_summary(result, records), dict(
+            commanded_legs=1, translation_legs=0, verified_frontiers=0, complete=False))
+        result.update(status="PASS", reason="visited", goals_reached=1)
+        self.assertFalse(_navigation_summary(result, records)["complete"])
+        leg["delta_xy_m_yaw_rad"] = [.08, 0., 0.]
+        xs = [0., .01, .04, .06, .08]
+        self.assertFalse(_navigation_summary(result, measure(xs))["complete"])
+        leg["outcome"] = "reached"
+        self.assertTrue(_navigation_summary(result, measure(xs))["complete"])
+
     def setUp(self):
         self.events = []
         self.meta = dict(control_exit_code=0, stop_reason="mapping_finished", motion_source="explore",

@@ -4,7 +4,7 @@ import math
 import time
 
 from .floor import floor_filter
-from .self_filter import LegFilter
+from .self_filter import LegFilter, SelfFilter
 from .guard import Pose, check_arc, check_health, check_range, cloud_ranges, remote_active
 
 
@@ -28,6 +28,7 @@ class Monitor:
         self.pose = self.sport = self.low = None
         self.floor = floor_filter()
         self.legs = LegFilter()
+        self.self_filter = SelfFilter(self.legs) if not stop_only else None
         self.clouds = []
         self.nearby = []
         self.idle_since = None
@@ -142,7 +143,7 @@ class Monitor:
 
     def cloud(self, msg):
         if self.advance("cloud", timestamp(msg.header.stamp)):
-            excluded = self.legs.classify(msg)
+            excluded = self.self_filter.classify(msg)
             if self.floor:
                 excluded.update(self.floor.classify(msg))
             nearby = []
@@ -181,6 +182,7 @@ class Monitor:
 
     def summary(self):
         return dict(floor_pairs=self.floor.count if self.floor else 0, leg_returns=self.legs.count,
+                    body_returns=self.self_filter.body_count, accessory_returns=self.self_filter.accessory_count,
                     mode=self.sport.mode, marker=self.sport.error_code,
                     height_m=round(self.sport.body_height, 3), battery_pct=self.low.bms_state.soc,
                     stopped=self.stopped(),

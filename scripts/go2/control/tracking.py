@@ -91,6 +91,8 @@ class TrackingDriver:
             stream.receipt = dict(start_ns=stream.start_ns, stop_ns=time.time_ns(),
                                   stopped=True, sdk_stop_ack=True, sdk_exit=proc.returncode,
                                   move_seen=m.move_seen, commands=stream.commands,
+                                  peak_command_m_s=stream.peak_v, peak_command_rad_s=stream.peak_w,
+                                  peak_displacement_m=stream.peak_distance, peak_yaw_rad=stream.peak_yaw,
                                   delta_xy_m_yaw_rad=list(stream.initial.delta(m.pose)))
 
 
@@ -102,12 +104,16 @@ class TrackingStream:
         self.origin = self.initial
         self.since = self.last = time.monotonic()
         self.v = self.w = self.travel = self.rotation = 0.
+        self.peak_v = self.peak_w = self.peak_distance = self.peak_yaw = 0.
 
     def check_progress(self, pose, now):
         """Compare short-window odometry with the previous commands, including curves."""
         self.travel += self.v * (now-self.last)
         self.rotation += self.w * (now-self.last)
         self.last = now
+        x, y, yaw = self.initial.delta(pose)
+        self.peak_distance = max(self.peak_distance, math.hypot(x, y))
+        self.peak_yaw = max(self.peak_yaw, abs(yaw))
         dx, dy, angle = self.origin.delta(pose)
         if (dx < -.025 or abs(dy) > .055 or math.hypot(dx, dy) > self.travel + TURN_DRIFT_M
                 or abs(angle) > abs(self.rotation) + .18
@@ -143,4 +149,6 @@ class TrackingStream:
             self.stops += 1
             self.moving = False
         self.channel.send(struct.pack("=Qff", time.monotonic_ns(), v, w))
+        self.peak_v = max(self.peak_v, v)
+        self.peak_w = max(self.peak_w, abs(w))
         self.v, self.w = v, w

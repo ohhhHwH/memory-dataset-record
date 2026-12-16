@@ -136,11 +136,16 @@ def full_simulation(node):
     result, = [json.loads(line.split(" ", 1)[1]) for line in log.splitlines() if line.startswith("GO2_RESULT ")]
     assert "GO2_PREFLIGHT" in log and result["status"] == "PASS" and result["steps"] == 1, result
     assert result["navigation"] == "nav2" and result["goals_reached"] == 1
+    assert result["commanded_legs"] >= result["steps"] and result["verified_frontiers"] == 1
     output = Path(result["dataset"])
     assert output.parent.name.startswith("go2_") and output.name == "session_005"
     (output / "SIMULATION_ONLY.txt").write_text("Isolated ROS synthetic room. No physical GO2 or real camera.\n")
     report = json.loads((output/"validation.json").read_text())
     assert report["ok"] and report["decode_media"] and report["init_map"]["reason"] == "no_frontiers"
+    assert report["navigation_summary"]["complete"] and report["planar_motion_detected"]
+    strict = subprocess.run(["python3", "scripts/validate_go2_dataset.py", str(output),
+                             "--require-complete-exploration"], check=True, capture_output=True, text=True)
+    assert json.loads(strict.stdout)["decode_media"]
     assert len(report["explore_motion"]) == 1 and report["explore_motion"][0]["forward_m"] > .15
     assert (output/"map/map.posegraph").is_file() and (output/"map/occupancy.yaml").is_file()
     with (output/"odometry.csv").open() as stream:
@@ -267,6 +272,9 @@ def main():
         report = json.loads((output/"validation.json").read_text())
         assert report["ok"] and report["init_map"]["status"] == "BLOCKED"
         assert report["init_map"]["reason"] == "confirmation_required"
+        strict = subprocess.run(["python3", "scripts/validate_go2_dataset.py", str(output),
+                                 "--require-complete-exploration"], capture_output=True, text=True)
+        assert strict.returncode == 1 and "未完成 Nav2 探索" in json.loads(strict.stdout)["error"]
         assert (output/"map/occupancy.pgm").is_file()
         full_simulation(room_node)
         room_node.run_map("resume", "006", "--resume-map", "datasets/small-room/session_001",

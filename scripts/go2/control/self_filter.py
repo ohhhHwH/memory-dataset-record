@@ -1,14 +1,95 @@
 """GO2 body returns in base_link. Never carve a disc in the occupancy grid."""
 from collections import deque
+import math
+import os
+from pathlib import Path
 import time
 
 # Measured origin of this unit's UTLidar in cloud_base (see floor.py).
 LIDAR_X = .28216
 
+# GO2 URDF calf, calflower and calflower1 cylinders in the knee frame.
+# Centre x, centre z, rotation about y, half length and radius (metres/radians).
+_CALF_PARTS = (
+    (.010, -.060, -.20, .060, .013),
+    (.020, -.148, .05, .0325, .011),
+    (.020-.010*math.cos(.05)-.040*math.sin(.05),
+     -.148+.010*math.sin(.05)-.040*math.cos(.05), .53, .015, .0155),
+)
+
 
 def body_mask(x, y, z):
     # Fixed returns including hip motors. Keep objects above/below the body.
     return (abs(x) <= .35) & (abs(y) <= .22) & (z >= -.21) & (z <= .12)
+
+
+def cloud_xyz(cloud):
+    import numpy as np
+
+    if (cloud.header.frame_id != "base_link" or cloud.is_bigendian
+            or cloud.point_step < 12 or cloud.height != 1
+            or len(cloud.data) < cloud.width * cloud.point_step
+            or [(f.name, f.offset, f.datatype) for f in cloud.fields[:3]]
+            != [("x", 0, 7), ("y", 4, 7), ("z", 8, 7)]):
+        return None
+    return np.ndarray((cloud.width, 3), "<f4", buffer=cloud.data, strides=(cloud.point_step, 4))
+
+
+def accessory_boxes():
+    """Only measured, rigid accessories can extend the stock body geometry."""
+    path = os.getenv("GO2_ACCESSORY_FILE")
+    if not path:
+        return ()
+    import yaml
+
+    try:
+        config = yaml.safe_load(Path(path).expanduser().read_text(encoding="utf-8"))
+        if config["frame_id"] != "base_link" or not isinstance(config["boxes"], list):
+            raise ValueError("需要 base_link 坐标系和 boxes 列表")
+        boxes = []
+        for box in config["boxes"]:
+            lo, hi = (tuple(map(float, box[key])) for key in ("min_xyz_m", "max_xyz_m"))
+            if (len(lo) != 3 or len(hi) != 3 or not all(map(math.isfinite, lo+hi))
+                    or any(a >= b for a, b in zip(lo, hi))):
+                raise ValueError("每个附件都需要有限、逐轴递增的三维边界")
+            boxes.append((lo, hi))
+        return tuple(boxes)
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"GO2 附件标定文件无效，{exc}") from exc
+
+
+class SelfFilter:
+    """Keep fixed, accessory and joint masks separate from ground rejection."""
+
+    def __init__(self, legs):
+        self.legs = legs
+        self.boxes = accessory_boxes()
+        self.body_count = self.accessory_count = 0
+
+    def fixed(self, xyz):
+        import numpy as np
+
+        body = body_mask(*xyz.T)
+        mounts = np.zeros(len(xyz), dtype=bool)
+        for lo, hi in self.boxes:
+            mounts |= np.all((xyz >= lo) & (xyz <= hi), axis=1)
+        return body, mounts & ~body
+
+    def _merge(self, xyz, excluded):
+        import numpy as np
+
+        body, mounts = self.fixed(xyz)
+        self.body_count += int(body.sum())
+        self.accessory_count += int(mounts.sum())
+        excluded.update(np.flatnonzero(body | mounts).tolist())
+        return excluded
+
+    def classify(self, cloud):
+        xyz = cloud_xyz(cloud)
+        return set() if xyz is None else self._merge(xyz, self.legs.classify(cloud, xyz=xyz))
+
+    def classify_xyz(self, xyz):
+        return self._merge(xyz, self.legs.classify_xyz(xyz))
 
 
 class LegFilter:
@@ -50,18 +131,15 @@ class LegFilter:
                 return
         self.samples.append((time.monotonic(), joints))
 
-    def classify(self, cloud):
+    def classify(self, cloud, *, xyz=None):
         if not self.samples:
             return set()
         import numpy as np
 
-        if (cloud.header.frame_id != "base_link" or cloud.is_bigendian
-                or cloud.point_step < 12 or cloud.height != 1
-                or len(cloud.data) < cloud.width * cloud.point_step
-                or [(f.name, f.offset, f.datatype) for f in cloud.fields[:3]]
-                != [("x", 0, 7), ("y", 4, 7), ("z", 8, 7)]):
+        if xyz is None:
+            xyz = cloud_xyz(cloud)
+        if xyz is None:
             return set()
-        xyz = np.ndarray((cloud.width, 3), "<f4", buffer=cloud.data, strides=(cloud.point_step, 4))
         field = next((f for f in cloud.fields if f.name == "time"), None)
         if field is None:
             return self.classify_xyz(xyz)
@@ -111,13 +189,26 @@ class LegFilter:
             hip, thigh, calf = q[:, 3*i:3*i+3].T
             c, s = np.cos(hip), np.sin(hip)
             start = np.column_stack((np.full_like(c, front*.1934), left*(.0465+.0955*c), left*.0955*s))
-            for angle, radius in ((thigh, .021), (thigh + calf, .017)):
+            for joint, (angle, radius) in enumerate(((thigh, .021), (thigh + calf, .017))):
                 length = .213
                 d = np.cos(angle)
                 unit = np.column_stack((-np.sin(angle), s*d, -c*d))
                 offset = points-start
                 along = np.clip(np.sum(offset*unit, axis=1), 0., length)
                 reject |= np.sum((offset-along[:, None]*unit)**2, axis=1) <= radius**2
+                if joint == 1:
+                    # The lower covers sit off the calf centreline. Match
+                    # their individual cylinders without enlarging the leg.
+                    dx, dy, dz = offset.T
+                    sx = np.sin(angle)
+                    lx = dx*d + (s*dy-c*dz)*sx
+                    ly = c*dy + s*dz
+                    lz = dx*sx - (s*dy-c*dz)*d
+                    for ox, oz, pitch, half, r in _CALF_PARTS:
+                        cp, sp = math.cos(pitch), math.sin(pitch)
+                        across = (lx-ox)*cp - (lz-oz)*sp
+                        axial = (lx-ox)*sp + (lz-oz)*cp
+                        reject |= (abs(axial) <= half) & (across**2+ly**2 <= r*r)
                 start = start + length*unit
             reject |= np.sum((points-start)**2, axis=1) <= .022**2
         self.count += int(reject.sum())

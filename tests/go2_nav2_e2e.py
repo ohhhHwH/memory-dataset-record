@@ -32,6 +32,8 @@ class Room:
         self.x = self.y = self.yaw = self.v = self.w = 0.
         self.last = time.monotonic()
         self.moves = 0
+        self.pivot_deadband = 0.
+        self.pivots = []
         self.veto = False
         self.obstacle = False
         self.nearest = math.inf
@@ -105,6 +107,10 @@ class Room:
         if self.veto:
             raise Obstructed("simulated veto")
         self.moves += 1
+        if not v and w:
+            self.pivots.append(w)
+            if abs(w) < self.pivot_deadband:
+                w = 0.
         self.v, self.w = v, w
 
 
@@ -127,6 +133,15 @@ def main():
             assert room.nearest > .42 and len(room.paths) >= 3
             assert max(abs(p.pose.position.y) for p in room.paths[0].poses) < .1
             assert any(abs(p.pose.position.y) > .35 for path in room.paths for p in path.poses)
+            # Model a drive that does not respond to the first two 20 Hz
+            # pivot samples. This is a fixture, not a measured GO2 threshold.
+            room.pivots.clear()
+            room.pivot_deadband = .10
+            yaw = room.yaw - math.pi/2
+            turn = nav.navigate([room.x, room.y, yaw], room, 15.)
+            print("Nav2 pivot from rest", turn, room.pivots[:7], "yaw", room.yaw)
+            assert turn["outcome"] == "reached" and abs(room.yaw-yaw) <= .18
+            assert abs(room.pivots[0]) <= .041 and min(room.pivots) < -.18
     finally:
         room.node.destroy_node()
         rclpy.shutdown()
