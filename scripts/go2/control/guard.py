@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 import struct
 
-from .self_filter import body_mask
+from .self_filter import LIDAR_X, body_mask
 
 
 AXES = {
@@ -16,6 +16,8 @@ PAIRS = {"round-trip": ("forward", "backward"), "turn-pair": ("turn-left", "turn
 # padding, then the permitted center drift. Round outwards to a centimeter.
 TURN_DRIFT_M = .035
 TURN_RADIUS_M = math.ceil((math.hypot(.40 + .05, .25 + .05) + TURN_DRIFT_M) * 100) / 100
+FORWARD_LIMIT_M = .72
+CORRIDOR_HALF_WIDTH_M = .36
 
 
 def plan(action, speed, duration):
@@ -85,6 +87,8 @@ def cloud_ranges(msg, floor=(), *, nearby=None):
             != [("x", 0, 7), ("y", 4, 7), ("z", 8, 7)]):
         raise RuntimeError("cloud_base 格式或坐标系异常")
     front = back = left = right = radius = math.inf
+    center = math.inf
+    crossed_left = crossed_right = False
     valid = 0
     for i in range(0, msg.width*msg.point_step, msg.point_step):
         x, y, z = struct.unpack_from("<fff", msg.data, i)
@@ -100,11 +104,21 @@ def cloud_ranges(msg, floor=(), *, nearby=None):
         if nearby is not None and abs(x) < .75 and abs(y) < .75:
             nearby.append((x, y))
         radius = min(radius, math.hypot(x, y))
-        if abs(y) < .36:
+        if abs(y) < CORRIDOR_HALF_WIDTH_M:
             if x > 0:
                 front = min(front, x)
             else:
                 back = min(back, -x)
+        # In an open corridor the distant endpoints may all lie outside
+        # the strip. Check where each measured ray crossed its front edge.
+        # Require the centre cell and both outer thirds in the same scan.
+        if math.isinf(front) and x >= FORWARD_LIMIT_M and (x-LIDAR_X)**2+y*y+z*z <= 12.**2:
+            crossing = y * (FORWARD_LIMIT_M-LIDAR_X) / (x-LIDAR_X)
+            if abs(crossing) <= .025:
+                center = min(center, x)
+            elif CORRIDOR_HALF_WIDTH_M/3 < abs(crossing) < CORRIDOR_HALF_WIDTH_M:
+                crossed_left |= crossing > 0
+                crossed_right |= crossing < 0
         if abs(x) < .51:
             if y > 0:
                 left = min(left, y)
@@ -112,6 +126,8 @@ def cloud_ranges(msg, floor=(), *, nearby=None):
                 right = min(right, -y)
     if valid < 30:
         raise RuntimeError("有效机身点云不足")
+    if math.isinf(front) and crossed_left and crossed_right:
+        front = center
     return dict(zip(AXES, (front, back, left, right, radius, radius)))
 
 
@@ -147,7 +163,7 @@ def check_range(ranges, action, *, operator_clear=False):
         raise Obstructed("该方向无有效回波，需要现场检查盲区")
     if math.isnan(ranges[action]):
         raise RuntimeError("近场距离无效")
-    limit = (.72 if action in ("forward", "backward") else
+    limit = (FORWARD_LIMIT_M if action in ("forward", "backward") else
              TURN_RADIUS_M if action.startswith("turn-") else .56)
     if ranges[action] < limit:
         raise Obstructed(f"{action} 近场回波 {ranges[action]:.3f} m，停止")

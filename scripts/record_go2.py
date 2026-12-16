@@ -210,7 +210,7 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
         "mid360_required": not args.no_mid360, "mid360_udp": udp,
     }
     if mapping:
-        meta["paired_sweep_floor"] = getattr(args, "flat_floor", False)
+        meta["paired_sweep_floor"] = os.getenv("GO2_PAIRED_SWEEP_FLOOR", "1") == "1"
         if getattr(mapping, "source", None):
             meta["resumed_from"] = mapping.source
         if getattr(mapping, "mid360", None):
@@ -375,11 +375,12 @@ def main() -> int:
     parser.add_argument("--mid360-frame", default="mid360", help="UDP 点云的传感器坐标系标识")
     parser.add_argument("--no-mid360", action="store_true", help="允许仅录 GO2 自带雷达")
     parser.add_argument("--no-scene-snapshot", action="store_true", help="仅保存本次实际录制的数据")
-    parser.add_argument("--flat-floor", action="store_true", help="仅已确认平地，使用本机雷达双向扫描交叉复核近地回波")
+    parser.add_argument("--flat-floor", action="store_true", help="启用机载雷达双向扫描近地复核（默认启用，兼容旧命令）")
     args = parser.parse_args()
     if args.flat_floor and not args.init_map:
         parser.error("--flat-floor 仅用于 GO2 初始化建图")
-    os.environ["GO2_PAIRED_SWEEP_FLOOR"] = "1" if args.flat_floor else "0"
+    if args.flat_floor:
+        os.environ["GO2_PAIRED_SWEEP_FLOOR"] = "1"
     if args.explore_all and not args.map_id:
         args.map_id = datetime.now().astimezone().strftime("go2_%Y%m%d_%H%M%S") + "_" + uuid4().hex[:6]
     if args.explore_all and not args.confirm_clear:

@@ -71,6 +71,26 @@ class DriveGuard(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check_range(cloud_ranges(cloud), "backward", operator_clear=True)
 
+    def test_distant_rays_crossing_the_forward_corridor(self):
+        # None of these returns ends in the narrow strip. A centre ray
+        # and both flanks traverse it up to the front clearance plane.
+        def measure(*points, excluded=()):
+            data = points + ((0., 1., 0.),)*32
+            msg = NS(header=NS(frame_id="base_link"), height=1, width=len(data), is_bigendian=False,
+                     point_step=12, data=b"".join(struct.pack("<fff", *p) for p in data),
+                     fields=[NS(name=n, offset=i*4, datatype=7) for i, n in enumerate("xyz")])
+            return cloud_ranges(msg, excluded)
+
+        a, b, c = (2., .8, 0.), (9., .40, 0.), (2., -.8, 0.)
+        self.assertEqual(measure(a, b, c)["forward"], 9.)
+        for points in [(a, b), (b, c), (a, c), (a, c, (9., .4, -.32)), (a, c, (20., .4, 0.))]:
+            with self.subTest(points=points), self.assertRaises(RuntimeError):
+                check_range(measure(*points), "forward")
+        self.assertTrue(math.isinf(measure(a, b, c, excluded={1})["forward"]))
+        self.assertTrue(math.isinf(measure(a, b, c)["backward"]))
+        with self.assertRaises(RuntimeError):
+            check_range(measure(a, b, c, (.68, .2, -.2)), "forward")
+
     def test_posture(self):
         body = NS(mode=3, error_code=0, body_height=.3, imu_state=NS(rpy=(0, 0, 0)))
         motor = NS(temperature=35, mode=1, q=0, dq=0, tau_est=0)
@@ -86,6 +106,7 @@ class Feedback(unittest.TestCase):
     def setUp(self):
         # Construct only callback state, without ROS subscriptions.
         self.m = Monitor.__new__(Monitor)
+        self.m.legs = Mock()
         self.m.stamps, self.m.arrivals = {}, {}
         self.m.idle_since = self.m.low = self.m.joint_limits = None
         self.m.interference = self.m.stop_only = False
@@ -111,6 +132,7 @@ class Feedback(unittest.TestCase):
         self.assertTrue(self.m.stopped())
         clock.return_value = 1.1
         self.m.odom(odom(7, x=.02))
+        self.m.legs.note_odom.assert_called_with(odom(7, x=.02))
         self.assertFalse(self.m.stopped())
 
     def test_remote_takeover_latches_after_release(self):

@@ -194,7 +194,6 @@ class Slam:
         self._recent = deque(maxlen=10)
         self.floor = floor_filter()
         self.legs = LegFilter()
-        self.leg_returns = 0
         self._correction_fault = None
         self._matched = None
         self._match_count = 0
@@ -252,6 +251,9 @@ class Slam:
         for typ, topic in ((PointCloud2, "/utlidar/cloud_base"), (Odometry, "/utlidar/robot_odom")):
             stream = Subscriber(node, typ, topic, qos_profile=qos_profile_sensor_data)
             self._cleanup.callback(node.destroy_subscription, stream.sub)
+            if typ is Odometry:
+                # Record arrival before the synchronizer queues this message.
+                stream.registerCallback(self.legs.note_odom)
             streams.append(stream)
         sync = ApproximateTimeSynchronizer(streams, queue_size=20, slop=.05)
         sync.registerCallback(self._on_pair)
@@ -311,19 +313,19 @@ class Slam:
         stamps = timestamp(cloud.header.stamp), timestamp(odom.header.stamp)
         if any(t <= previous for t, previous in zip(stamps, self._last_source)):
             return
+        self._last_source = stamps
         pose = Pose.from_odom(odom)
         excluded = self.legs.classify(cloud)
-        self.leg_returns += len(excluded)
         if self.floor:
             excluded.update(self.floor.classify(cloud))
-        if self.floor and not self.floor.ready:
+        if self.floor and self.floor.warming_up:
             return
         import numpy as np
         rays = np.full(BEAMS, np.inf) if self.tracking else None
         ranges = _project(cloud, excluded, twist=odom.twist.twist, offset_s=(stamps[0]-stamps[1])*1e-9,
                           rays=rays)
-        if ranges is None:
-            return
+        # A scan can have too few distinct beams for SLAM while still
+        # measuring a nearby obstruction or crossing the forward corridor.
         nearby = []
         near = cloud_ranges(cloud, excluded, nearby=nearby)
         if self.mid360 is not None:
@@ -332,11 +334,16 @@ class Slam:
             if extra is not None:
                 merge_clearance(near, extra)
                 nearby.extend(extra[(abs(extra[:, 0]) < .75) & (abs(extra[:, 1]) < .75), :2].tolist())
-                other = _beams(extra[:, 0], extra[:, 1], minimum=0)
-                ranges = list(map(min, ranges, other))
+                if ranges is not None:
+                    other = _beams(extra[:, 0], extra[:, 1], minimum=0)
+                    ranges = list(map(min, ranges, other))
         self._near.append((time.monotonic(), near))
         if rays is not None:
+            if ranges is None:
+                rays.fill(np.inf)  # Sparse scans cannot clear unknown map cells.
             self._recent.append((time.monotonic(), pose, rays, nearby))
+        if ranges is None:
+            return
         scan = LaserScan()
         scan.header.frame_id, scan.header.stamp = LASER, self.node.get_clock().now().to_msg()
         scan.angle_min, scan.angle_increment = -math.pi, math.tau / BEAMS
@@ -350,7 +357,7 @@ class Slam:
         self._scan.publish(scan)
         keyframe = self._keyframe_ranges(stamps[0], pose, ranges)
         self.pose_stamp = scan.header.stamp
-        self._last_source, self._odom = stamps, pose
+        self._odom = pose
         self._seen["同步点云和里程计"] = time.monotonic()
         # Record all /scan messages. Feed the mapper through startup, then
         # integrate short translations, in-place turns and periodic stationary

@@ -110,8 +110,7 @@ class Monitor:
                     a.lost != b.lost for a, b in zip(self.low.motor_state[:12], msg.motor_state[:12])):
                 raise RuntimeError("关节通信丢包计数发生变化")
             self.low = msg
-            if hasattr(self, "legs"):
-                self.legs.update(msg)
+            self.legs.update(msg)
             if self.joint_limits is not None:
                 for limits, joint in zip(self.joint_limits, msg.motor_state[:12]):
                     limits[0] = min(limits[0], joint.q)
@@ -127,6 +126,7 @@ class Monitor:
         last = self.arrivals.get("odom", -math.inf)
         if not self.advance("odom", timestamp(msg.header.stamp)):
             return
+        self.legs.note_odom(msg)
         pose = Pose.from_odom(msg)
         now = time.monotonic()
         if self.idle_since is not None:
@@ -180,7 +180,8 @@ class Monitor:
                 and now-self.arrivals.get("odom", -math.inf) <= .15)
 
     def summary(self):
-        return dict(floor_pairs=self.floor.count if self.floor else 0, mode=self.sport.mode, marker=self.sport.error_code,
+        return dict(floor_pairs=self.floor.count if self.floor else 0, leg_returns=self.legs.count,
+                    mode=self.sport.mode, marker=self.sport.error_code,
                     height_m=round(self.sport.body_height, 3), battery_pct=self.low.bms_state.soc,
                     stopped=self.stopped(),
                     nearest_returns_m={k: round(v, 3) if math.isfinite(v) else None

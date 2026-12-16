@@ -22,6 +22,15 @@ def joints(tick, angles):
     return NS(tick=tick, motor_state=[NS(q=q) for q in (*angles, *([0., .8, -1.6]*3))])
 
 
+def timed_cloud(knee, times=(0., .030, .063)):
+    msg = cloud()
+    msg.header.stamp = NS(sec=10, nanosec=0)
+    msg.fields.append(NS(name="time", offset=12, datatype=7))
+    msg.width = len(times)
+    msg.data = b"".join(struct.pack("<ffff", *knee, t) for t in times)
+    return msg
+
+
 @unittest.skipUnless(find_spec("numpy"), "requires numpy")
 class SelfReturns(unittest.TestCase):
     knee = (.3832, -.142, -.0966)  # Front right knee outside the static crop.
@@ -50,6 +59,39 @@ class SelfReturns(unittest.TestCase):
             legs.update(joints(2, (math.nan, 0., 0.)))
             self.assertFalse(legs.classify(scan))
         self.assertAlmostEqual(cloud_ranges(scan)["forward"], self.knee[0])
+
+    @patch("scripts.go2.control.self_filter.time.monotonic")
+    def test_match_knee_at_ray_time_and_keep_unmatched_points(self, clock):
+        msg = timed_cloud(self.knee)
+        legs = LegFilter()
+        clock.return_value = 100.
+        legs.update(joints(1, self.extended))
+        clock.return_value += .063
+        legs.update(joints(2, (0., -.9, -1.)))
+        clock.return_value += .008
+        self.assertFalse(legs.classify(msg))  # No common time reference yet.
+        legs.note_odom(NS(header=NS(stamp=NS(sec=10, nanosec=71_000_000))))
+        self.assertEqual(legs.classify(msg), {0})
+        self.assertEqual(legs.count, 1)
+        # Reverse the stance. The first ray is far from the leg and the
+        # 30 ms ray lacks feedback even though the latest pose matches.
+        legs.update(joints(3, self.extended))
+        self.assertEqual(legs.classify(timed_cloud(self.knee, (.030, .071))), {1})
+        for times in [(0., 0.), (0., math.nan), (0., 63.)]:
+            self.assertFalse(legs.classify(timed_cloud(self.knee, times)))
+        legs.update(joints(1, self.extended))
+        self.assertFalse(legs.classify(msg))
+
+    @patch("scripts.go2.control.self_filter.time.monotonic")
+    def test_expired_odom_cannot_mask_a_timed_hit(self, clock):
+        legs = LegFilter()
+        clock.return_value = 100.
+        legs.note_odom(NS(header=NS(stamp=NS(sec=10, nanosec=0))))
+        clock.return_value += .2
+        legs.update(joints(1, self.extended))
+        msg = timed_cloud(self.knee)
+        msg.header.stamp.nanosec = 200_000_000
+        self.assertFalse(legs.classify(msg))
 
     def test_body_masks_do_not_clear_high_objects_or_unexplained_hits(self):
         for x, z in ((.30, .16), (.36, .01), (.682, -.19)):

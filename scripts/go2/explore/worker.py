@@ -135,7 +135,7 @@ class Runtime:
         self.outputs.publish(self.slam)
         self.emit("map_saved", generation=self.args.generation,
                   mid360_points=self.slam.mid360.samples if self.slam.mid360 else 0,
-                  leg_returns=self.slam.leg_returns, floor_pairs=self.slam.floor.count if self.slam.floor else 0)
+                  leg_returns=self.slam.legs.count, floor_pairs=self.slam.floor.count if self.slam.floor else 0)
         self.wait(.25)
 
     def run(self):

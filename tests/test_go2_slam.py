@@ -19,6 +19,29 @@ from scripts.go2.control.guard import Pose
 
 
 class SlamUnit(unittest.TestCase):
+    @unittest.skipUnless(find_spec("numpy") and find_spec("sensor_msgs"), "ROS messages required")
+    def test_sparse_xyz_scan_still_vetoes_clearance_without_publishing_a_map_scan(self):
+        from nav_msgs.msg import Odometry
+        from sensor_msgs.msg import PointCloud2, PointField
+        from scripts.go2.control.guard import Obstructed
+
+        slam = Slam(None, "/go2_init_sparse", tracking=True)
+        odom = Odometry()
+        odom.header.frame_id, odom.child_frame_id = "odom", "base_link"
+        odom.pose.pose.orientation.w = 1.
+        msg = PointCloud2(height=1, width=40, point_step=12)
+        msg.header.frame_id = "base_link"
+        msg.fields = [PointField(name=k, offset=i*4, datatype=7, count=1) for i, k in enumerate("xyz")]
+        for frame, distance in enumerate((2., .52)):
+            odom.header.stamp.sec = msg.header.stamp.sec = 10
+            odom.header.stamp.nanosec = msg.header.stamp.nanosec = frame*60_000_000
+            msg.data = struct.pack("<fff", distance, .05, 0.)*40
+            slam._on_pair(msg, odom)
+        with self.assertRaises(Obstructed):
+            slam.check_clearance("forward")
+        self.assertIsNone(slam._odom)
+        self.assertTrue(all(math.isinf(v) for v in slam._recent[-1][2]))
+
     def test_refresh_rejects_old_map_and_pre_stop_match(self):
         slam = Slam(None, "/go2_init_unit")
         slam._matched = slam._odom = Pose(0., 0., 0., 0., 0.)
