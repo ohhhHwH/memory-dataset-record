@@ -17,6 +17,7 @@ from ..control.self_filter import LIDAR_X, LegFilter, SelfFilter, body_mask
 
 
 BEAMS = 720
+SYNC_QUEUE = 20
 # Keep returns just outside the 22 cm body half-width. A larger minimum
 # could let a distant return hide the nearer side obstacle in the same beam.
 MIN_RANGE, MAX_RANGE = .22, 12.
@@ -200,6 +201,7 @@ class Slam:
         self._near = deque(maxlen=10)
         self._recent = deque(maxlen=10)
         self.floor = floor_filter()
+        self._floor_scans = deque(maxlen=SYNC_QUEUE)
         self.legs = LegFilter()
         self.self_filter = SelfFilter(self.legs)
         self._correction_fault = None
@@ -262,8 +264,12 @@ class Slam:
             if typ is Odometry:
                 # Record arrival before the synchronizer queues this message.
                 stream.registerCallback(self.legs.note_odom)
+            elif self.floor:
+                # A cloud with no matching odometry can still supply the
+                # opposite sweep needed to check the next floor return.
+                stream.registerCallback(self._observe_floor)
             streams.append(stream)
-        sync = ApproximateTimeSynchronizer(streams, queue_size=20, slop=.05)
+        sync = ApproximateTimeSynchronizer(streams, queue_size=SYNC_QUEUE, slop=.05)
         sync.registerCallback(self._on_pair)
         self._client = node.create_client(SerializePoseGraph, ns + "/slam_toolbox/serialize_map")
         self._cleanup.callback(node.destroy_client, self._client)
@@ -310,6 +316,18 @@ class Slam:
             except subprocess.TimeoutExpired:
                 continue
 
+    def _observe_floor(self, cloud):
+        excluded = self.floor.classify(cloud)
+        self._floor_scans.append((cloud, excluded, self.floor.warming_up))
+
+    def _floor_for(self, cloud):
+        # The synchronizer forwards the same message object. Never transfer
+        # indices between scans, even if their timestamps are identical.
+        for original, excluded, warming_up in reversed(self._floor_scans):
+            if original is cloud:
+                return excluded, warming_up
+        return (), False
+
     def _on_pair(self, cloud, odom):
         from sensor_msgs.msg import LaserScan
 
@@ -324,10 +342,10 @@ class Slam:
         self._last_source = stamps
         pose = Pose.from_odom(odom)
         excluded = self.self_filter.classify(cloud)
-        if self.floor:
-            excluded.update(self.floor.classify(cloud))
-        if self.floor and self.floor.warming_up:
+        floor, warming_up = self._floor_for(cloud)
+        if warming_up:
             return
+        excluded.update(floor)
         import numpy as np
         rays = np.full(BEAMS, np.inf) if self.tracking else None
         low_hits = np.full(BEAMS, np.inf, dtype=np.float32)

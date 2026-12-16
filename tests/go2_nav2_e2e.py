@@ -33,6 +33,7 @@ class Room:
         self.last = time.monotonic()
         self.moves = 0
         self.pivot_deadband = 0.
+        self.drive_deadband = 0.
         self.pivots = []
         self.veto = False
         self.obstacle = False
@@ -107,6 +108,8 @@ class Room:
         if self.veto:
             raise Obstructed("simulated veto")
         self.moves += 1
+        if 0. < v < self.drive_deadband:
+            v = w = 0.
         if not v and w:
             self.pivots.append(w)
             if abs(w) < self.pivot_deadband:
@@ -142,6 +145,16 @@ def main():
             print("Nav2 pivot from rest", turn, room.pivots[:7], "yaw", room.yaw)
             assert turn["outcome"] == "reached" and abs(room.yaw-yaw) <= .18
             assert abs(room.pivots[0]) <= .041 and min(room.pivots) < -.18
+            # Recreate the stalled approach from the field, including the
+            # need to realign before the first forward step.
+            room.drive_deadband = .075
+            room.pivots.clear()
+            heading = room.yaw + .36
+            x, y = room.x+.85*math.cos(heading), room.y+.85*math.sin(heading)
+            move = nav.navigate([x, y, heading], room, 22.)
+            print("Nav2 drive from rest", move, "remaining", math.hypot(room.x-x, room.y-y))
+            assert move["outcome"] == "reached" and math.hypot(room.x-x, room.y-y) <= .14
+            assert room.pivots
     finally:
         room.node.destroy_node()
         rclpy.shutdown()

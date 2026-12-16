@@ -38,15 +38,63 @@ class TrackingDriver:
     def __init__(self, runtime, session):
         self.rt, self.session = runtime, session
 
+    def _wait_stopped(self):
+        """Allow a full standstill window after planning, before starting SDK2."""
+        s = self.session
+        deadline = time.monotonic() + 2.
+        while True:
+            s.m.validate()
+            current = s.m.writers()
+            if current != s.baseline:
+                raise RuntimeError(f"跟踪前运动发布者变化，新增 {len(current-s.baseline)}，退出 {len(s.baseline-current)}")
+            if s.m.stopped():
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError("跟踪前未取得连续静止的里程计反馈")
+            s.tick()
+
+    def _finish_stop(self, proc):
+        """Drain ROS callbacks while the SDK handles the already submitted STOP."""
+        s = self.session
+        deadline = time.monotonic() + 3.
+        fault = None
+        # A stop during SDK discovery can take longer than the SLAM watchdog.
+        # Do not block the only sensor executor, or send another heartbeat.
+        try:
+            while proc.poll() is None and time.monotonic() < deadline:
+                try:
+                    s.spin()
+                except Exception as exc:
+                    # Finish collecting the stop receipt even on cancellation.
+                    fault = fault or exc
+            out = proc.communicate(timeout=max(0., deadline-time.monotonic()))[0]
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise RuntimeError("跟踪工作进程未确认停车")
+        s.m.idle_since = None
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline and not s.m.stopped():
+            try:
+                s.spin()
+            except Exception as exc:
+                fault = fault or exc
+        if b"STOPPED" not in out.splitlines() or not s.m.stopped():
+            raise RuntimeError("跟踪缺少 SDK 停车或里程计静止确认") from fault
+        if fault:
+            raise fault
+
     @contextmanager
     def stream(self):
         s = self.session
         m = s.m
         self.rt.check()
         check_idle(inspect_graph(self.rt.node))
-        m.validate()
-        if not m.stopped() or m.writers() != s.baseline:
-            raise RuntimeError("跟踪前底盘未停稳或发布者变化")
+        self._wait_stopped()
+        check_idle(inspect_graph(self.rt.node))
         m.move_seen, m.stop_count, m.classic_count = False, 0, 0
         m.tracking = deque()
         m.worker_active = True
@@ -65,21 +113,9 @@ class TrackingDriver:
                     channel.send(b"STOP")
                 channel.close()
                 try:
-                    out = proc.communicate(timeout=3)[0]
-                except subprocess.TimeoutExpired:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                    raise RuntimeError("跟踪工作进程未确认停车")
-                m.idle_since = None
-                deadline = time.monotonic() + 2.5
-                while time.monotonic() < deadline and not m.stopped():
-                    s.spin()
-                m.worker_active = False
-                if b"STOPPED" not in out.splitlines() or not m.stopped():
-                    raise RuntimeError("跟踪缺少 SDK 停车或里程计静止确认")
+                    self._finish_stop(proc)
+                finally:
+                    m.worker_active = False
             # A lost RPC, unobserved Move, or another controller's stop cannot
             # be downgraded to a retryable navigation failure.
             m.validate()

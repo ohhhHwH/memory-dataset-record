@@ -56,7 +56,10 @@ class Monitor:
             self.markers = {0} | {int(x) for x in str(env.get("GO2_ALLOWED_STATE_MARKERS", "")).split(",") if x}
             node.create_subscription(SportModeState, "/sportmodestate", self.body, qos)
             node.create_subscription(LowState, "/lowstate", self.joints, qos)
-            node.create_subscription(PointCloud2, "/utlidar/cloud_base", self.cloud, qos)
+            # Keep the preceding sweep across a single busy executor cycle.
+            # A queued cloud must still be fresh on the shared odometry clock.
+            scans = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
+            node.create_subscription(PointCloud2, "/utlidar/cloud_base", self.cloud, scans)
 
     def writers(self):
         if not self.stop_only and self.node.count_publishers("/api/sport_lease/request"):
@@ -169,6 +172,8 @@ class Monitor:
         for k, timeout in (("odom", .15), ("sport", .15), ("low", .2), ("cloud", .25)):
             if now - self.arrivals.get(k, -math.inf) > timeout:
                 raise RuntimeError(f"{k} 缺失或过期")
+        if self.stamps["odom"] - self.stamps["cloud"] > 250_000_000:
+            raise RuntimeError("点云采集时间落后于里程计")
         if self.interference:
             raise RuntimeError("检测到其他运动请求")
         check_health(self.sport, self.low, self.modes, self.markers)

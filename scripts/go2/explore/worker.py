@@ -210,6 +210,9 @@ def main():
     with ExitStack() as stack:
         rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         stack.callback(rclpy.shutdown)
+        if args.steps == EXPLORE_ALL and args.confirm_clear:
+            from .nav2 import preload_types
+            preload_types()
         node = rclpy.create_node("go2_init_map", namespace=ns)
         stack.callback(node.destroy_node)
         slam = stack.enter_context(Slam(node, ns, tracking=args.steps == EXPLORE_ALL,

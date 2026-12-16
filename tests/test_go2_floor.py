@@ -35,6 +35,22 @@ def scan(frame, *, point=(.64, 0., -.20), intensity=120., support="both"):
 
 @unittest.skipIf(np is None, "requires numpy")
 class FloorPairsTest(unittest.TestCase):
+    def test_unpaired_sweeps_support_only_their_own_cloud_indices(self):
+        from scripts.go2.explore.slam import Slam
+        slam = Slam(None, "/go2_init_test")
+        slam.floor = FloorPairs()
+        scans = [scan(i, intensity=30.) for i in range(5)]
+        for msg in scans:
+            slam._observe_floor(msg)
+        hit = scan(5)
+        slam._observe_floor(hit)
+        # No previous scan was paired with odometry. The mask must still
+        # use those sweeps and remain bound to the exact cloud instance.
+        self.assertEqual(slam._floor_for(hit), ({52}, False))
+        self.assertEqual(slam._floor_for(scans[0]), (set(), True))
+        self.assertEqual(slam._floor_for(scan(5)), ((), False))
+        self.assertEqual(slam.floor.count, 1)
+
     def warm(self, support="both"):
         pairs = FloorPairs()
         for frame in range(5):

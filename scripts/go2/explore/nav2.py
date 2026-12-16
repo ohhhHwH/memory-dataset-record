@@ -13,6 +13,16 @@ SERVERS = (("nav2_planner", "planner_server"), ("nav2_controller", "controller_s
            ("nav2_bt_navigator", "bt_navigator"), ("nav2_lifecycle_manager", "lifecycle_manager"))
 
 
+def preload_types():
+    """Load native ROS types before the SLAM executor starts timing sensor pairs."""
+    from nav2_msgs.action import NavigateToPose
+    from rclpy.type_support import check_for_type_support
+    from std_srvs.srv import Trigger
+
+    for interface in (NavigateToPose, Trigger):
+        check_for_type_support(interface)
+
+
 def check_install():
     """Resolve binaries and plugins without launching any ROS nodes."""
     try:

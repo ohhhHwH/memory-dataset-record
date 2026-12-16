@@ -102,6 +102,10 @@ class Policy(unittest.TestCase):
         self.data[:, :40] = -1
         for yaw in np.linspace(-math.pi, math.pi, 90):
             self.assertTrue(sweep_clear(grid(self.data), (0., 0., yaw), 0., .22, confirmed_origin=self.pose))
+            for w in (-.22, .22):
+                self.assertTrue(sweep_clear(grid(self.data), (-.03, -.005, yaw), 0., w,
+                                            confirmed_origin=self.pose))
+        self.assertFalse(sweep_clear(grid(self.data), (-.12, 0., 0.), 0., .22, confirmed_origin=self.pose))
         self.assertFalse(sweep_clear(grid(self.data), (-1., 0., 0.), 0., .22, confirmed_origin=self.pose))
         self.data[61, 34] = 100
         self.assertFalse(sweep_clear(grid(self.data), self.pose, 0., .22, confirmed_origin=self.pose,

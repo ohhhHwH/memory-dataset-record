@@ -111,6 +111,14 @@ class Feedback(unittest.TestCase):
         self.m.idle_since = self.m.low = self.m.joint_limits = None
         self.m.interference = self.m.stop_only = False
 
+    def test_queued_cloud_cannot_become_fresh_at_callback_time(self):
+        with patch("scripts.go2.control.state.time.monotonic", return_value=2.):
+            for name in ("odom", "low", "sport", "cloud"):
+                self.m.advance(name, 1_000_000_000)
+            self.m.advance("odom", 1_260_000_000)
+            with self.assertRaisesRegex(RuntimeError, "点云采集时间"):
+                self.m.validate()
+
     def test_stale_timestamp(self):
         self.assertEqual(timestamp(NS(sec=2, nanosec=3)), 2_000_000_003)
         with self.assertRaises(RuntimeError):
@@ -177,6 +185,21 @@ class SessionTests(unittest.TestCase):
         self.s = drive.Session(m, Mock(), Mock(), Mock(), "mock")
         self.s.preflight, self.s.baseline = Mock(), set()
         self.moves = plan("round-trip", .06, 1.5)
+
+    def test_tracking_waits_for_settling_without_accepting_a_new_writer(self, emit):
+        m = self.s.m
+        self.s.wait_reply, self.s.tick = Mock(), Mock()
+        m.stop_count, m.move_seen, m.classic_count, m.tracking = 1, False, 1, []
+        for new_writer in (False, True):
+            m.writers.side_effect = [{7}, {8} if new_writer else {7}, {7}]
+            m.stopped.side_effect = [True, False, True, True]
+            with patch.object(session.time, "monotonic", side_effect=[0., .4, .4, 1.3, 1.3, 1.4]):
+                if new_writer:
+                    with self.assertRaisesRegex(RuntimeError, "发布者变化"):
+                        self.s.prepare(Mock(), Mock(), None, set())
+                else:
+                    self.assertEqual(self.s.prepare(Mock(), Mock(), None, set()), {7})
+                    self.s.tick.assert_called_once_with(None)
 
     def test_reverse_limited_by_measured_forward_step(self, emit):
         for measured in (.04, .12):

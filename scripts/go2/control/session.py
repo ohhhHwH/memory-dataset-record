@@ -128,6 +128,17 @@ class Session:
                 self.tick(action)
             m.classic_requested = False
             emit(classic_walk_ack=True, marker_before=before, marker_after=m.sport.error_code)
+            # A stance adjustment can take longer than the fixed settling
+            # interval. Keep checking health and ownership while waiting for
+            # a full idle window, within the SDK tracking startup watchdog.
+            if m.tracking is not None:
+                deadline = time.monotonic() + 2.
+                while not m.stopped() and time.monotonic() < deadline:
+                    if m.stop_count != 1 or m.move_seen or m.classic_count != 1 or m.writers() != writers:
+                        raise RuntimeError("等待步态稳定时运动请求或发布者变化")
+                    self.tick(action)
+                if m.writers() != writers:
+                    raise RuntimeError("步态切换后运动发布者变化")
             if not m.stopped() or m.stop_count != 1 or m.move_seen or m.classic_count != 1:
                 raise RuntimeError("步态切换后未满足静止或独占条件")
         return writers

@@ -219,8 +219,17 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
         return False
     if confirmed_origin is not None:
         cx, cy = confirmed_origin[:2]
-        confirmed = np.hypot(dx+px-cx, dy+py-cy) <= TURN_RADIUS_M
-        check = occupied | ~confirmed
+        # For a pure pivot every point of the padded footprint stays in
+        # this fixed disk, including measured centre drift. A partially
+        # intersecting cell may have its centre outside the disk. Test
+        # actual occupied cells with their full extent in either case.
+        corner = math.hypot(HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN)
+        drift = math.hypot(px-cx, py-cy)
+        if v == 0 and w != 0 and drift <= TURN_DRIFT_M and drift+corner <= TURN_RADIUS_M:
+            check = occupied
+        else:
+            confirmed = np.hypot(dx+px-cx, dy+py-cy) <= TURN_RADIUS_M
+            check = occupied | ~confirmed
     else:
         check = np.ones_like(occupied)
     # On a straight departure the unobserved rear is receding. For turns

@@ -36,7 +36,9 @@ __NS__:
         lookahead_dist: 0.45
         use_velocity_scaled_lookahead_dist: false
         min_approach_linear_velocity: 0.04
-        approach_velocity_scaling_dist: 0.32
+        # At 0.07 m/s the field unit stayed still for several seconds.
+        # Start final deceleration just outside the 0.12 m arrival radius.
+        approach_velocity_scaling_dist: 0.15
         use_regulated_linear_velocity_scaling: true
         regulated_linear_scaling_min_speed: 0.04
         use_cost_regulated_linear_velocity_scaling: true
@@ -45,7 +47,9 @@ __NS__:
         use_collision_detection: true
         max_allowed_time_to_collision_up_to_carrot: 2.0
         use_rotate_to_heading: true
-        rotate_to_heading_min_angle: 0.42
+        # Align before entering a tight curve at a standstill. Preserve
+        # obstacle cost scaling and all collision checks in the controller.
+        rotate_to_heading_min_angle: 0.24
         rotate_to_heading_angular_vel: 0.22
         # Allow RPP to request its 0.22 rad/s target from rest at 20 Hz.
         # The bridge ramps consecutive pivot commands at 0.8 rad/s².

@@ -5,12 +5,13 @@ from importlib.util import find_spec
 import math
 import socket
 import struct
+import subprocess
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
 from scripts.go2.control.guard import Obstructed, Pose
-from scripts.go2.control.tracking import TrackingStream
+from scripts.go2.control.tracking import TrackingDriver, TrackingStream
 from scripts.go2.explore import launch, mission, nav2
 from scripts.validate_go2_dataset import _explore_motion, _navigation_poses, _navigation_summary
 
@@ -20,6 +21,52 @@ def twist(v, w, lateral=0.):
 
 
 class Bridge(unittest.TestCase):
+    def test_sdk_shutdown_keeps_sensor_executor_running_and_checks_stop(self):
+        for receipt, cancelled in ((b"STOPPED\n", False), (b"", False), (b"STOPPED\n", True)):
+            with self.subTest(receipt=receipt, cancelled=cancelled):
+                session, proc = Mock(), Mock()
+                proc.poll.side_effect = [None, None, 0]
+                proc.communicate.return_value = (receipt, None)
+                session.m.stopped.side_effect = [False, True, True]
+                driver = TrackingDriver(None, session)
+                if cancelled:
+                    session.spin.side_effect = [RuntimeError("取消"), None, None]
+                if not receipt or cancelled:
+                    with self.assertRaisesRegex(RuntimeError, "取消" if cancelled else "停车"):
+                        driver._finish_stop(proc)
+                else:
+                    driver._finish_stop(proc)
+                self.assertEqual(session.spin.call_count, 3)
+                proc.communicate.assert_called_once()
+                session.tick.assert_not_called()
+
+    def test_unresponsive_sdk_is_terminated_after_stop_timeout(self):
+        session, proc = Mock(), Mock()
+        proc.poll.return_value = None
+        proc.communicate.side_effect = proc.wait.side_effect = subprocess.TimeoutExpired("sdk", 3.)
+        with patch("scripts.go2.control.tracking.time.monotonic", side_effect=[0., 3.1, 3.1]), \
+                self.assertRaisesRegex(RuntimeError, "未确认停车"):
+            TrackingDriver(None, session)._finish_stop(proc)
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+
+    def test_planning_pause_requires_fresh_standstill_and_unchanged_writers(self):
+        session = Mock()
+        session.m.writers.return_value = session.baseline = {1}
+        session.m.stopped.side_effect = [False, False, True]
+        driver = TrackingDriver(None, session)
+        driver._wait_stopped()
+        self.assertEqual(session.tick.call_count, 2)
+        session.m.stopped.side_effect = [False, True]
+        session.m.writers.side_effect = [{1}, {2}]
+        with self.assertRaisesRegex(RuntimeError, "发布者变化"):
+            driver._wait_stopped()
+        session.m.writers.side_effect = None
+        session.m.stopped.side_effect = [False]
+        with patch("scripts.go2.control.tracking.time.monotonic", side_effect=[0., 2.1]), \
+                self.assertRaisesRegex(RuntimeError, "连续静止"):
+            driver._wait_stopped()
+
     def test_pivot_starts_from_rest_without_exceeding_nav2_or_delaying_a_stop(self):
         w = 0.
         for i in range(1, 9):
