@@ -31,6 +31,10 @@ if sys.argv[1:] == ["check", "--camera"]:
 if __name__ == "__main__":
     raise SystemExit("Only the read-only preflight command is supported")
 
+# The integration fixture installs this file as go2.control.tracking. Use
+# the continuous tracking envelope, not the separate short-step limits.
+from .guard import TRACK_MAX_V, TRACK_MAX_W
+
 
 @contextmanager
 def tracking_driver(runtime):
@@ -43,7 +47,8 @@ class SimulatedChassis:
         self.runtime = runtime
 
     def send(self, v, w):
-        assert 0 <= v <= .12 and abs(w) <= .25
+        if not (0 <= v <= TRACK_MAX_V and abs(w) <= TRACK_MAX_W):
+            raise ValueError(f"模拟跟踪指令越界 v={v} w={w} 上限 {TRACK_MAX_V}/{TRACK_MAX_W}")
         if v or w:
             if v:
                 self.runtime.slam.check_clearance("forward")

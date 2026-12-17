@@ -11,8 +11,8 @@ import sys
 import time
 
 from ..control.floor import floor_filter
-from ..control.guard import (HALF_LENGTH, HALF_WIDTH, Obstructed, Pose, check_arc,
-                             check_pivot, check_range, cloud_ranges)
+from ..control.guard import (HALF_LENGTH, HALF_WIDTH, Obstructed, Pose, Unobserved, check_arc,
+                             check_forward_scans, check_pivot, check_range, cloud_ranges)
 from ..control.state import timestamp
 from ..control.self_filter import LIDAR_X, LegFilter, SelfFilter, body_mask
 
@@ -567,15 +567,19 @@ class Slam:
                         self._correction_fault = f"SLAM 校正跳变 {shift:.3f} m / {angle:.3f} rad"
                 self._seen["map→odom"] = time.monotonic()
 
-    def check_clearance(self, action):
+    def check_clearance(self, action, *, since=None):
         """Require current raw returns for the proposed action before dispatch."""
         now = time.monotonic()
         values = [row[action] for t, row in self._near if now-t <= .4]
         if len(values) < 2 or now-self._near[-1][0] > .25:
-            raise RuntimeError("运动前缺少连续新鲜点云")
+            raise StaleMap("运动前缺少连续新鲜点云")
         if self.tracking and action.startswith("turn-"):
             scans = ((p, hits) for t, p, _, hits in self._recent if now-t <= .4)
             check_pivot({action: min(values)}, action, self._odom, scans)
+        elif self.tracking and action == "forward":
+            points = {t: hits for t, _, _, hits in self._recent if now-t <= .4}
+            check_forward_scans(((t, row[action], points.get(t, ())) for t, row in self._near
+                                 if now-t <= .4), "建图雷达", since=since)
         else:
             check_range({action: min(values)}, action)
 
@@ -594,10 +598,19 @@ class Slam:
             if now-stamp <= .4:
                 check_arc(nearby, v, w)
         origin = self.map_pose(self.confirmed_odom)
-        if not sweep_clear(self.grid, self.pose, v, w, confirmed_origin=origin, observed=self._observed):
-            raise Obstructed("机身即将扫过占据格或未观测区域")
+        conflict = {}
+        if not sweep_clear(self.grid, self.pose, v, w, confirmed_origin=origin,
+                           observed=self._ray_coverage, conflict=conflict):
+            detail = (f"格 ({conflict['col']},{conflict['row']}) 值 {conflict['value']}，"
+                      f"base_link x={conflict['x']:.3f} y={conflict['y']:.3f}")
+            if conflict["kind"] == "unknown":
+                raise Unobserved(f"机身扫掠区缺少有效射线，{detail}")
+            raise Obstructed(f"机身扫掠区存在占据格，{detail}")
 
     def _observed(self, x, y, resolution):
+        return bool(self._ray_coverage(x, y, resolution).all())
+
+    def _ray_coverage(self, x, y, resolution):
         """Only real rays crossing each unknown cell can cover a lagging grid."""
         import numpy as np
 
@@ -618,8 +631,8 @@ class Slam:
                 seen |= (np.isfinite(reach) & (reach > distance+resolution/math.sqrt(2))
                          & (error < resolution/2))
             if seen.all():
-                return True
-        return False
+                break
+        return seen
 
     @property
     def pose(self):

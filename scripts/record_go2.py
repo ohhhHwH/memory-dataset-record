@@ -230,7 +230,11 @@ def _write_metadata(session: Path, args, interface: str, domain: int, session_id
                     records = (session / exploration.EVENTS).read_text(encoding="utf-8").splitlines()
                     last = json.loads(records[-1]) if records else {}
                     if last.get("status") == "FAIL":
-                        failures.append(f"探索未完成: {last.get('reason')}")
+                        reason = last.get("reason") or last.get("error_type") or "未提供错误信息"
+                        location = last.get("error_location")
+                        if location and location not in reason:
+                            reason += f" ({location})"
+                        failures.append(f"探索未完成: {reason}")
             if finished and not failures:
                 if (external_events and external_events[-1].get("status") == "BLOCKED"
                         and external_events[-1].get("steps") == 0):

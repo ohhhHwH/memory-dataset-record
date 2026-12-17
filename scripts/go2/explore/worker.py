@@ -10,12 +10,25 @@ import signal
 import socket
 import sys
 import time
+import traceback
 
 from .controller import explore
 from .launch import EVENTS, EXPLORE_ALL
 from .slam import Slam, StaleMap
 from ..control.guard import TRACK_MAX_V
 from ..control.session import EXPLORE_CANCEL
+
+
+def failure(exc):
+    """Bare assertions and some native errors have an empty str(exc)."""
+    frames = traceback.extract_tb(exc.__traceback__, limit=-1)
+    location = ""
+    if frames:
+        frame = frames[-1]
+        location = f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+    kind = type(exc).__name__
+    return dict(reason=str(exc).strip() or f"{kind} {location}".strip(),
+                error_type=kind, error_location=location)
 
 
 class Outputs:
@@ -220,7 +233,7 @@ class Runtime:
             else:
                 explore(self, self.args.steps, self.args.observe, armed=self.args.confirm_clear)
         except Exception as exc:
-            self.emit("exploration_finished", status="FAIL", reason=str(exc))
+            self.emit("exploration_finished", status="FAIL", **failure(exc))
             raise
 
 
@@ -278,5 +291,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"GO2 建图终止: {exc}", file=sys.stderr, flush=True)
+        print(f"GO2 建图终止: {failure(exc)['reason']}", file=sys.stderr, flush=True)
+        traceback.print_exc()
         sys.exit(1)

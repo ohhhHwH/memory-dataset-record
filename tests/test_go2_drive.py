@@ -1,4 +1,5 @@
 """Pure Python tests for the onboard motion supervisor. No ROS, DDS or SDK."""
+from collections import deque
 import math
 import struct
 import unittest
@@ -106,6 +107,8 @@ class Feedback(unittest.TestCase):
     def setUp(self):
         # Construct only callback state, without ROS subscriptions.
         self.m = Monitor.__new__(Monitor)
+        self.m.odom_history = deque(maxlen=64)
+        self.m.velocity_peak = None
         self.m.legs = Mock()
         self.m.stamps, self.m.arrivals = {}, {}
         self.m.idle_since = self.m.low = self.m.joint_limits = None

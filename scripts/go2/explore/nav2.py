@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 import time
 
-from ..control.guard import TRACK_ACCEL_V, TRACK_ACCEL_W, TRACK_MAX_V, TRACK_MAX_W, Obstructed
+from ..control.camera import StaleCamera
+from ..control.guard import TRACK_ACCEL_V, TRACK_ACCEL_W, TRACK_MAX_V, TRACK_MAX_W, MotionPause, Obstructed
 from ..control.state import StaleCloud
 from .slam import StaleMap
 
@@ -176,6 +177,7 @@ class Navigator:
         self.costmap = None
         self.planner = None
         self.trace = []
+        self.feedback_retry = False
         self.alignment = None
         self.path = []
         self.max_speed = getattr(getattr(runtime, "args", None), "max_speed", TRACK_MAX_V)
@@ -324,17 +326,26 @@ class Navigator:
                 # pairs. A worker packet is not an acknowledgement from the robot.
                 entry = dict(timestamp_ns=time.time_ns(), nav2=raw, limited=command,
                              ramped=requested, worker=None)
+                if hasattr(stream, "feedback"):
+                    entry["feedback"] = stream.feedback()
                 self.trace.append(entry)
                 try:
                     previous = stream.send(*requested) or requested
                     entry["worker"] = previous
+                    if getattr(stream, "waiting_since", None) is not None:
+                        entry["hold"] = stream.waiting_reason
                 except Obstructed as exc:
                     entry["error"] = str(exc)
+                    if isinstance(exc, MotionPause) and not self.feedback_retry:
+                        # The driver still has to confirm a stopped, healthy
+                        # chassis. Replan once without blacklisting this target.
+                        self.feedback_retry = True
+                        return "relocalized", str(exc)
                     if getattr(self.rt.slam, "_correction_fault", None):
                         return "relocalized", str(exc)
                     return "blocked", str(exc)
-                except RuntimeError as exc:
-                    entry["error"] = str(exc)
+                except Exception as exc:
+                    entry["error"] = str(exc) or type(exc).__name__
                     raise
                 last_packet = stamp
             status = result.result().status
@@ -372,6 +383,7 @@ class Navigator:
         p.x, p.y = goal[:2]
         q.z, q.w = math.sin(goal[2]/2), math.cos(goal[2]/2)
         result = None
+        camera_gap = False
         revision = getattr(self.rt, "map_recoveries", 0)
         try:
             with driver.stream() as stream:
@@ -387,9 +399,10 @@ class Navigator:
                     result = handle.get_result_async()
                     try:
                         outcome, detail = self._follow(stream, result, time.monotonic()+timeout, goal)
-                    except (StaleMap, StaleCloud) as exc:
+                    except (StaleMap, StaleCloud, StaleCamera) as exc:
                         # Exit the stream first to obtain a verified SDK stop.
                         # Cancel Nav2 before choosing from a newly matched map.
+                        camera_gap = isinstance(exc, StaleCamera)
                         outcome, detail = "relocalized", str(exc)
         finally:
             if result is not None and not result.done():
@@ -398,4 +411,11 @@ class Navigator:
                 if terminal not in (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_ABORTED,
                                      GoalStatus.STATUS_SUCCEEDED):
                     raise RuntimeError("Nav2 未确认停止")
+        # The worker is gone, stop has been acknowledged and Nav2 is terminal.
+        # A gap must not consume a frontier. The caller refreshes the map and
+        # starts the next action at zero with a new controller sample.
+        if hasattr(driver, "after_stop"):
+            driver.after_stop(interrupted=camera_gap)
+        if outcome != "relocalized":
+            self.feedback_retry = False
         return dict(stream.receipt, outcome=outcome, detail=detail)

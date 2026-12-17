@@ -36,6 +36,7 @@ def bridge(node, peer):
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     buf = bytearray()
     last = 0
+    last_good = time.monotonic()
     while block := peer.recv(512*1024):
         buf.extend(block)
         for captured, stamp, w, h, jpeg in packets(buf):
@@ -60,6 +61,11 @@ def bridge(node, peer):
             meta.r = np.eye(3).ravel()
             images.publish(msg)
             info.publish(meta)
+            last_good = time.monotonic()
+        # VideoClient may keep delivering IPC error records without a JPEG.
+        # Exit so the recorder can reopen its own camera and bridge.
+        if time.monotonic() - last_good > 3.:
+            raise TimeoutError("前摄 IPC 连续 3 秒没有有效图像")
 
 
 def main(path, namespace):
@@ -74,7 +80,7 @@ def main(path, namespace):
             deadline = time.monotonic()+5
             while not Path(path).exists() and time.monotonic() < deadline:
                 time.sleep(.02)
-            peer.settimeout(5)
+            peer.settimeout(3)
             peer.connect(path)
             bridge(node, peer)
     finally:

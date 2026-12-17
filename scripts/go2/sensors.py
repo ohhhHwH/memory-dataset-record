@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from xml.sax.saxutils import quoteattr
 
@@ -126,15 +127,41 @@ def _start_camera(stack: ExitStack, deploy: Path, scratch: Path, interface: str,
 
 
 def _start_mapping_camera(stack, deploy, scratch, interface, domain, namespace):
-    path = start_camera_daemon(stack, deploy, scratch, interface, domain, 5)
-    # Only this bridge uses unicast data. Leave SDK discovery and lidar alone.
-    process = subprocess.Popen(
-        [sys.executable, "-m", "scripts.go2.camera_stream", str(path), namespace],
-        cwd=Path(__file__).resolve().parents[2],
-        env=dict(os.environ, CYCLONEDDS_URI=_dds_uri(interface, unicast=True)),
-        stdin=subprocess.DEVNULL, start_new_session=True,
-    )
-    stack.callback(_stop, process)
+    # Own only this recorder's private daemon and bridge. Do not restart
+    # externally provided camera topics or change the rosbag subscription.
+    closing = threading.Event()
+
+    def launch(owned):
+        (scratch / "camera.sock").unlink(missing_ok=True)
+        path = start_camera_daemon(owned, deploy, scratch, interface, domain, 5)
+        process = subprocess.Popen(
+            [sys.executable, "-m", "scripts.go2.camera_stream", str(path), namespace],
+            cwd=Path(__file__).resolve().parents[2],
+            env=dict(os.environ, CYCLONEDDS_URI=_dds_uri(interface, unicast=True)),
+            stdin=subprocess.DEVNULL, start_new_session=True,
+        )
+        owned.callback(_stop, process)
+        return process
+
+    def supervise(owned, process):
+        with owned:
+            while not closing.wait(.2):
+                if process.poll() is None:
+                    continue
+                print(f"GO2_CAMERA_RESTART bridge_exit={process.returncode}", flush=True)
+                owned.close()
+                if not closing.is_set():
+                    process = launch(owned)
+
+    # Report startup errors synchronously. Join before deleting the socket
+    # directory, even on cancellation during a reconnect.
+    owned = stack.enter_context(ExitStack())
+    process = launch(owned)
+    watcher = threading.Thread(target=supervise, args=(owned, process),
+                               name="go2-camera-supervisor", daemon=True)
+    watcher.start()
+    stack.callback(watcher.join)
+    stack.callback(closing.set)
 
 
 def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: str, domain: int):

@@ -9,10 +9,11 @@ import struct
 import subprocess
 import time
 
-from .camera import FrontCamera
-from .guard import TRACK_MAX_V, TRACK_MAX_W, Obstructed, TURN_DRIFT_M, Unobserved, check_range, tracking_action
+from .camera import FrontCamera, StaleCamera
+from .guard import (TRACK_MAX_V, TRACK_MAX_W, AwaitClearance, MotionPause, TURN_DRIFT_M, Unobserved,
+                    check_range, high_velocity, isolated_velocity_peak, tracking_action)
 from .session import Session, WORKER, worker_env
-from .state import Monitor, StaleCloud
+from .state import Monitor, StaleFeedback
 from ..drive import onboard_interface
 from ..explore.slam import StaleMap
 from ..motion import check_idle, inspect_graph
@@ -27,18 +28,35 @@ def tracking_driver(runtime):
     monitor = Monitor(runtime.node, deploy)
     session = Session(monitor, runtime.tick, runtime.owner, runtime.stop_socket, onboard_interface())
     with ExitStack() as stack:
-        session.camera = FrontCamera()
-        session.camera.start(stack, runtime.node, runtime.tick, deploy, session.iface, recording=True,
-                             compressed_topic=getattr(runtime, "compressed_topic", None))
+        # The short-action Session treats every stale frame as fatal, including
+        # while waiting for SDK discovery. In Explore the stream checks every
+        # packet and the driver owns recovery outside the SDK context.
+        camera = FrontCamera()
+        camera.start(stack, runtime.node, runtime.tick, deploy, session.iface, recording=True,
+                     compressed_topic=getattr(runtime, "compressed_topic", None))
         session.preflight(None)
-        yield TrackingDriver(runtime, session)
+        driver = TrackingDriver(runtime, session, camera)
+        driver.after_stop()
+        yield driver
 
 
 class TrackingDriver:
     """Keep subscriptions warm. One watchdog and verified stop per navigation leg."""
 
-    def __init__(self, runtime, session):
+    def __init__(self, runtime, session, camera=None):
         self.rt, self.session = runtime, session
+        self.camera = camera if camera is not None else session.camera
+
+    def after_stop(self, *, interrupted=False):
+        """Called before the first plan or after SDK stop and action cancellation."""
+        if not interrupted:
+            try:
+                self.camera.fresh()
+                return
+            except StaleCamera:
+                pass
+        self._wait_stopped()
+        self.camera.wait_after_stop(self.session)
 
     def _wait_stopped(self):
         """Allow a full standstill window after planning, before starting SDK2."""
@@ -47,8 +65,11 @@ class TrackingDriver:
         while True:
             try:
                 s.m.validate()
-            except StaleCloud:
-                s.tick(parked=True)
+            except StaleFeedback:
+                if time.monotonic() >= deadline:
+                    raise
+                s._poll()
+                continue
             current = s.m.writers()
             if current != s.baseline:
                 raise RuntimeError(f"跟踪前运动发布者变化，新增 {len(current-s.baseline)}，退出 {len(s.baseline-current)}")
@@ -107,6 +128,7 @@ class TrackingDriver:
         self._wait_stopped()
         check_idle(inspect_graph(self.rt.node))
         m.move_seen, m.stop_count, m.classic_count = False, 0, 0
+        m.velocity_peak = None
         m.tracking = deque()
         m.worker_active = True
         channel, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -117,7 +139,7 @@ class TrackingDriver:
             channel.setblocking(False)
             try:
                 writers = s.prepare(channel, proc, None, s.baseline)
-                stream = TrackingStream(self.rt, s, channel, writers)
+                stream = TrackingStream(self.rt, s, channel, writers, self.camera)
                 self.rt.tracking_active = True
                 yield stream
             finally:
@@ -134,13 +156,18 @@ class TrackingDriver:
             # be downgraded to a retryable navigation failure.
             try:
                 m.validate()
-            except StaleCloud:
-                s.tick(parked=True)
-            s.camera.fresh()
+            except StaleFeedback:
+                self._wait_stopped()
             if (proc.returncode or m.tracking or m.stop_count != stream.stops+1
                     or m.move_seen != bool(stream.commands)):
                 raise RuntimeError("跟踪控制回执异常，停止探索")
             m.tracking = None
+            if m.velocity_peak is not None:
+                trigger, samples = m.velocity_peak
+                m.velocity_peak = None
+                if not isolated_velocity_peak(samples, trigger):
+                    raise RuntimeError(f"里程计越界持续、位移不符或采样不足，禁止重试。{stream.feedback_fault}")
+                print("GO2_ODOM_PEAK_STOPPED", stream.feedback_fault, flush=True)
             stream.receipt = dict(start_ns=stream.start_ns, stop_ns=time.time_ns(),
                                   stopped=True, sdk_stop_ack=True, sdk_exit=proc.returncode,
                                   move_seen=m.move_seen, commands=stream.commands,
@@ -151,8 +178,9 @@ class TrackingDriver:
 
 
 class TrackingStream:
-    def __init__(self, runtime, session, channel, writers):
+    def __init__(self, runtime, session, channel, writers, camera=None):
         self.rt, self.s, self.channel, self.writers = runtime, session, channel, writers
+        self.camera = camera if camera is not None else session.camera
         self.initial, self.start_ns = session.m.pose, time.time_ns()
         self.commands, self.stops, self.moving = 0, 1, False
         self.origin = self.initial
@@ -162,20 +190,32 @@ class TrackingStream:
         self.drive_origin = self.initial
         self.drive_request = 0.
         self.waiting_since = None
+        self.waiting_reason = ""
         self.coverage_stops = 0
+        self.feedback_fault = None
+
+    def feedback(self):
+        """Pair the sample used for dispatch with the previous command."""
+        m = self.s.m
+        pose = m.pose
+        return dict(odom_ns=m.stamps.get("odom"), cloud_ns=m.stamps.get("cloud"),
+                    odom_xy_yaw=[pose.x, pose.y, pose.yaw], speed_m_s=pose.speed,
+                    yaw_rate_rad_s=pose.omega, previous=[self.v, self.w],
+                    last_camera_ns=self.camera.last_stamp)
 
     def send(self, v, w):
         """Withhold motion on a missed sweep. Only a new Nav2 sample can resume."""
         if self.waiting_since is not None:
             if time.monotonic() - self.waiting_since >= 2.:
-                raise Unobserved("停车后未恢复连续有效回波")
+                raise Unobserved(f"停车后未恢复连续有效回波，{self.waiting_reason}")
             m = self.s.m
             if not m.stopped() or m.stop_count != self.stops:
                 self._dispatch(0., 0.)
                 return 0., 0.
         try:
             self._dispatch(v, w)
-        except Unobserved as exc:
+        except AwaitClearance as exc:
+            self.waiting_reason = str(exc)
             if self.waiting_since is None:
                 self.waiting_since = time.monotonic()
                 self.coverage_stops += 1
@@ -213,29 +253,36 @@ class TrackingStream:
         if not self.v or forward >= .02 or (self.drive_request >= .10 and forward >= .01):
             self.drive_origin, self.drive_request = pose, 0.
         elif self.drive_request >= .10:
-            raise Obstructed(f"持续前进指令未起步，期望 {self.drive_request:.3f} m，实测 {forward:.3f} m")
+            raise MotionPause(f"持续前进指令未起步，期望 {self.drive_request:.3f} m，实测 {forward:.3f} m，"
+                              f"上条指令 v={self.v:.3f} w={self.w:.3f}")
 
     def _dispatch(self, v, w):
         m = self.s.m
         self.rt.check()
         m.validate()
-        self.s.camera.fresh()
+        self.camera.fresh()
         if (not 0 <= v <= TRACK_MAX_V or not abs(w) <= TRACK_MAX_W or m.writers() != self.writers
                 or m.stop_count > self.stops or (m.tracking and time.monotonic()-m.tracking[0][0] > .15)):
             raise RuntimeError("跟踪速度、发布者或运动回执异常")
-        if m.pose.speed > .30 or abs(m.pose.omega) > .55:
-            raise RuntimeError("跟踪期间里程计速度异常")
+        if high_velocity(m.pose):
+            stamp = m.stamps["odom"]
+            self.feedback_fault = (f"跟踪期间里程计速度异常 t={stamp} v={m.pose.speed:.4f} m/s "
+                                   f"w={m.pose.omega:.4f} rad/s，前一指令 v={self.v:.4f} w={self.w:.4f}")
+            # No further packet is sent. Collect the other side of the
+            # excursion while _finish_stop is draining the ROS callbacks.
+            m.velocity_peak = stamp, list(m.odom_history)
+            raise MotionPause(self.feedback_fault)
         self.check_progress(m.pose, time.monotonic())
         if v or w:
             if m.stop_count != self.stops:
                 raise RuntimeError("缺少中途停车反馈")
             action = tracking_action(v, w)
             if v:
-                check_range(m.ranges(), action)
+                check_range(m.ranges(forward=True, since=self.waiting_since), action)
             else:
                 m.ranges(pivot=action)
             m.check_arc(v, w)
-            self.rt.slam.check_clearance(action)
+            self.rt.slam.check_clearance(action, since=self.waiting_since)
             self.rt.slam.check_sweep(v, w)
             self.commands += 1
             self.moving = True

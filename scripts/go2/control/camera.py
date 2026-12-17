@@ -12,6 +12,10 @@ from ..camera_stream import packets
 TOPIC = "/camera/color/image_raw"
 
 
+class StaleCamera(RuntimeError):
+    """No current frame. A tracking session can recover only after stopping."""
+
+
 class FrontCamera:
     def __init__(self, output=None):
         import cv2
@@ -118,7 +122,27 @@ class FrontCamera:
 
     def fresh(self):
         if not self.frames or not 0 <= time.monotonic_ns() - self.frames[-1][0] <= 1_000_000_000:
-            raise RuntimeError("前摄画面已中断")
+            raise StaleCamera("前摄画面已中断")
+
+    def wait_after_stop(self, session):
+        """Require a new burst from the same topic. Never replay pre-stop frames."""
+        since = time.monotonic_ns()
+        deadline = since + 10_000_000_000  # same budget as initial acquisition
+        print("GO2_CAMERA_WAIT 已停车，等待连续新画面", flush=True)
+        while time.monotonic_ns() < deadline:
+            session.tick(parked=True)
+            m = session.m
+            if not m.stopped() or m.writers() != session.baseline:
+                raise RuntimeError("等待前摄恢复时底盘或运动发布者变化")
+            if len(self.frames) < 4 or self.frames[-4][0] <= since:
+                continue
+            times = [self.frames[i][0] for i in range(-4, 0)]
+            if (all(0 < b-a <= 1_000_000_000 for a, b in zip(times, times[1:]))
+                    and 0 <= time.monotonic_ns()-times[-1] <= 1_000_000_000
+                    and m.node.count_publishers(self.topic) == 1):
+                print(f"GO2_CAMERA_RESUMED waited_ms={(time.monotonic_ns()-since)//10**6}", flush=True)
+                return
+        raise StaleCamera(f"停车后前摄未恢复连续画面，话题 {self.topic}")
 
     def summary(self):
         frames = list(self.frames)

@@ -22,6 +22,7 @@ TRACK_MAX_V = .25
 TRACK_MAX_W = .40
 TRACK_ACCEL_V = .30
 TRACK_ACCEL_W = .80
+FEEDBACK_MAX_V, FEEDBACK_MAX_W = .30, .55
 FORWARD_LIMIT_M = .72
 CORRIDOR_HALF_WIDTH_M = .36
 
@@ -127,8 +128,81 @@ class Obstructed(RuntimeError):
     """A live, valid measurement vetoed this direction."""
 
 
-class Unobserved(Obstructed):
+class AwaitClearance(Obstructed):
+    """Withhold motion while fresh observations resolve an uncertain reading."""
+
+
+class Unobserved(AwaitClearance):
     """No ray in the requested direction, distinct from a measured obstacle."""
+
+
+class MotionPause(Obstructed):
+    """Stop and check the feedback before deciding whether a goal failed."""
+
+
+def high_velocity(pose):
+    return pose.speed > FEEDBACK_MAX_V or abs(pose.omega) > FEEDBACK_MAX_W
+
+
+def check_forward_scans(scans, source, *, since=None):
+    """Check both UTLidar and fused forward histories without clearing a hit.
+
+    The caller supplies one entry per independent scan in the live window.
+    A single return stops immediately, but does not blacklist the frontier.
+    Require the hit to leave the window and fresh free rays before resuming.
+    """
+    hits = []
+    clear = 0
+    for received, distance, points in scans:
+        if distance == math.inf:
+            continue
+        if not math.isfinite(distance) or distance <= 0:
+            raise RuntimeError(f"{source} 前方测距无效 {distance}")
+        if distance >= FORWARD_LIMIT_M:
+            clear += int(since is None or received > since)
+            continue
+        xy = next(((x, y) for x, y in points if abs(x-distance) < 1e-5
+                   and abs(y) < CORRIDOR_HALF_WIDTH_M), None)
+        hits.append((distance, xy))
+    if hits:
+        distance, xy = min(hits, key=lambda hit: hit[0])
+        detail = f"{source} forward 近场回波 {distance:.3f} m，命中 {len(hits)} 帧"
+        if xy is not None:
+            detail += f"，base_link x={xy[0]:.3f} y={xy[1]:.3f}"
+        if len(hits) == 1 and xy is not None:
+            raise AwaitClearance(detail)
+        raise Obstructed(detail)
+    if clear < (1 if since is None else 2):
+        raise Unobserved(f"{source} forward 方向有效新扫描不足，当前 {clear} 帧")
+
+
+def isolated_velocity_peak(samples, trigger):
+    """Check both sides of a peak, after the SDK has already stopped.
+
+    Use robot timestamps, not Python scheduling. Require a full 20 Hz command
+    period of positional evidence on either side. A gap, sustained excursion
+    or a displacement consistent with excessive speed cannot be retried.
+    """
+    period = 50_000_000
+    before = [row for row in samples if row[0] <= trigger-period]
+    after = [row for row in samples if row[0] >= trigger+period]
+    if not before or not after:
+        return False
+    lo, hi = before[-1], after[0]
+    window = [(t, p) for t, p in samples if lo[0] <= t <= hi[0]]
+    if any(not 0 < b[0]-a[0] < period for a, b in zip(window, window[1:])):
+        return False
+    peaks = [t for t, pose in window if high_velocity(pose)]
+    if (trigger not in peaks or peaks[-1]-peaks[0] >= period
+            or high_velocity(lo[1]) or high_velocity(hi[1])):
+        return False
+    centre = next(p for t, p in window if t == trigger)
+    for stamp, pose in (lo, hi):
+        dt = abs(stamp-trigger)*1e-9
+        dx, dy, yaw = centre.delta(pose)
+        if math.hypot(dx, dy) > FEEDBACK_MAX_V*dt or abs(yaw) > FEEDBACK_MAX_W*dt:
+            return False
+    return True
 
 
 def tracking_action(v, w):

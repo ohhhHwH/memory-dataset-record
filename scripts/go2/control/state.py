@@ -1,11 +1,13 @@
 """Read-only DDS feedback for the SDK2 controller. No ROS velocity publisher."""
+from collections import deque
 import json
 import math
 import time
 
 from .floor import floor_filter
 from .self_filter import LegFilter, SelfFilter
-from .guard import Pose, check_arc, check_health, check_pivot, check_range, cloud_ranges, remote_active
+from .guard import (Pose, check_arc, check_forward_scans, check_health, check_pivot,
+                    check_range, cloud_ranges, remote_active)
 
 
 def timestamp(stamp):
@@ -14,7 +16,11 @@ def timestamp(stamp):
     return stamp.sec * 10**9 + stamp.nanosec
 
 
-class StaleCloud(RuntimeError):
+class StaleFeedback(RuntimeError):
+    """A required sensor has not delivered a timely sample."""
+
+
+class StaleCloud(StaleFeedback):
     """Odometry advanced before the executor delivered the next sweep."""
 
 
@@ -30,6 +36,8 @@ class Monitor:
         self.node = node
         self.stamps, self.arrivals = {}, {}
         self.pose = self.sport = self.low = None
+        self.odom_history = deque(maxlen=64)
+        self.velocity_peak = None
         self.floor = floor_filter()
         self.legs = LegFilter()
         self.self_filter = SelfFilter(self.legs) if not stop_only else None
@@ -146,6 +154,12 @@ class Monitor:
             self.idle_since = now
             self.idle_origin = pose
         self.pose = pose
+        stamp = self.stamps["odom"]
+        self.odom_history.append((stamp, pose))
+        if self.velocity_peak is not None:
+            trigger, samples = self.velocity_peak
+            if samples and samples[-1][0] < trigger + 50_000_000:
+                samples.append((stamp, pose))
 
     def cloud(self, msg):
         if self.advance("cloud", timestamp(msg.header.stamp)):
@@ -163,12 +177,15 @@ class Monitor:
             if now-stamp <= .4:
                 check_arc(points, v, w)
 
-    def ranges(self, *, pivot=None):
+    def ranges(self, *, pivot=None, forward=False, since=None):
         now = time.monotonic()
         recent = [(v, pose, hits) for t, v, pose, hits in self.clouds if now-t <= .40]
         if len(recent) < 2:
-            raise RuntimeError("缺少连续点云")
+            raise StaleCloud("缺少连续点云")
         result = {key: min(r[key] for r, _, _ in recent) for key in recent[0][0]}
+        if forward:
+            check_forward_scans(((t, r["forward"], hits) for t, r, _, hits in self.clouds
+                                 if now-t <= .40), "运控雷达", since=since)
         if pivot:
             check_pivot(result, pivot, self.pose, ((p, h) for _, p, h in recent))
         return result
@@ -177,7 +194,7 @@ class Monitor:
         now = time.monotonic()
         for k, timeout in (("odom", .15), ("sport", .15), ("low", .2)):
             if now - self.arrivals.get(k, -math.inf) > timeout:
-                raise RuntimeError(f"{k} 缺失或过期")
+                raise StaleFeedback(f"{k} 缺失或过期")
         if self.interference:
             raise RuntimeError("检测到其他运动请求")
         if now - self.arrivals.get("cloud", -math.inf) > .25:

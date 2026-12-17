@@ -195,7 +195,7 @@ def turn_touches_obstacle(grid, pose, path, lookahead, threshold):
     return bool(np.any(u*u+v*v <= res*res/2))
 
 
-def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
+def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, conflict=None):
     """Check the next 0.6 s of the padded footprint against the original grid.
 
     Fresh real rays can resolve unknown cells before the next map update.
@@ -231,8 +231,17 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
         ey = np.maximum(0., np.abs(across)-(HALF_WIDTH+MARGIN))
         return ex*ex+ey*ey <= pad*pad
 
-    if np.any(occupied & touches(a, b)):
+    def blocked(mask, kind):
+        if conflict is not None:
+            candidates = np.flatnonzero(mask)
+            k = candidates[np.argmin(dx[candidates]**2+dy[candidates]**2)]
+            conflict.update(kind=kind, col=int(cols[i[k]]), row=int(rows[j[k]]),
+                            value=int(patch[j[k], i[k]]), x=float(a[k]), y=float(b[k]))
         return False
+
+    present = occupied & touches(a, b)
+    if np.any(present):
+        return blocked(present, "occupied")
     if confirmed_origin is not None:
         cx, cy = confirmed_origin[:2]
         # For a pure pivot every point of the padded footprint stays in
@@ -267,9 +276,14 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
     remaining = swept & check
     if not np.any(remaining):
         return True
-    if np.any(remaining & occupied) or observed is None:
-        return False
-    return observed(a[remaining], b[remaining], res)
+    if np.any(remaining & occupied):
+        return blocked(remaining & occupied, "occupied")
+    if observed is not None:
+        coverage = np.asarray(observed(a[remaining], b[remaining], res), dtype=bool)
+        if coverage.all():
+            return True
+        remaining[np.flatnonzero(remaining)] = ~coverage
+    return blocked(remaining, "unknown")
 
 
 def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],

@@ -10,8 +10,9 @@ import socket
 import subprocess
 import time
 
+from .camera import StaleCamera
 from .guard import AXES, PAIRS, check_range, progress
-from .state import StaleCloud
+from .state import StaleCloud, StaleFeedback
 from .vision import estimate_motion
 
 WORKER = Path(__file__).resolve().parents[3] / "build/go2/go2_sport_worker"
@@ -105,14 +106,20 @@ class Session:
         deadline = time.monotonic() + 1.6
         while time.monotonic() < deadline:
             self.spin()
-        self.tick(action)
-        # A single noisy twist sample can restart the continuous idle window.
-        # Wait for a complete new window without changing its thresholds.
+        # No SDK process exists here. Let delayed startup feedback arrive
+        # inside the existing settling budget, without relaxing any limit.
         deadline = time.monotonic() + 2
-        while not self.m.stopped() and time.monotonic() < deadline:
-            self.tick(action)
-        if not self.m.stopped():
-            raise RuntimeError("尚未连续静止")
+        while True:
+            try:
+                self.tick(action)
+            except (StaleCamera, StaleFeedback):
+                if action is not None or self.m.worker_active or time.monotonic() >= deadline:
+                    raise
+                continue
+            if self.m.stopped():
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("尚未连续静止")
         if self.m.node.count_publishers("/go2_chassis/status"):
             raise RuntimeError("已有底盘适配器")
         self.baseline = self.m.writers()
