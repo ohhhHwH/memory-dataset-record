@@ -18,9 +18,9 @@ _CALF_PARTS = (
 )
 
 
-def body_mask(x, y, z):
+def body_mask(x, y, z, *, half_length=.35, half_width=.22):
     # Fixed returns including hip motors. Keep objects above/below the body.
-    return (abs(x) <= .35) & (abs(y) <= .22) & (z >= -.21) & (z <= .12)
+    return (abs(x) <= half_length) & (abs(y) <= half_width) & (z >= -.21) & (z <= .12)
 
 
 def cloud_xyz(cloud):

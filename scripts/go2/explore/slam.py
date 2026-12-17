@@ -11,7 +11,8 @@ import sys
 import time
 
 from ..control.floor import floor_filter
-from ..control.guard import TURN_RADIUS_M, Obstructed, Pose, check_arc, check_pivot, check_range, cloud_ranges
+from ..control.guard import (HALF_LENGTH, HALF_WIDTH, Obstructed, Pose, check_arc,
+                             check_pivot, check_range, cloud_ranges)
 from ..control.state import timestamp
 from ..control.self_filter import LIDAR_X, LegFilter, SelfFilter, body_mask
 
@@ -21,6 +22,10 @@ SYNC_QUEUE = 20
 # Keep returns just outside the 22 cm body half-width. A larger minimum
 # could let a distant return hide the nearer side obstacle in the same beam.
 MIN_RANGE, MAX_RANGE = .22, 12.
+MAP_RESOLUTION = .05
+# Sparse distant walls take longer to revisit than the short scan merge window.
+SUPPORT_NS = 3_000_000_000
+MERGE_NS = 350_000_000
 LASER = "go2_init_laser"
 
 
@@ -87,7 +92,12 @@ def _deskew(cloud, xyz, twist, offset_s):
     return out
 
 
-def _project(cloud, floor=(), *, twist=None, offset_s=0., rays=None, low_hits=None):
+def map_body_mask(xyz):
+    """Unpadded GO2 footprint at trunk height, in the acquisition body frame."""
+    return body_mask(*xyz.T, half_length=HALF_LENGTH, half_width=HALF_WIDTH)
+
+
+def _project(cloud, floor=(), *, twist=None, offset_s=0., rays=None, self_hits=None):
     """Nearest return per half-degree beam. Leave unobserved sectors unknown."""
     import numpy as np
 
@@ -106,11 +116,11 @@ def _project(cloud, floor=(), *, twist=None, offset_s=0., rays=None, low_hits=No
     x, y, _ = _deskew(cloud, xyz, twist, offset_s).T
     if rays is not None:
         _insert(rays, x[valid]-LIDAR_X, y[valid], 0.)
-    if low_hits is not None:
-        # Only the lowest 5 cm of the obstacle band, inside the turn envelope.
-        # Preserve the original ranges for live collision checks and navigation.
-        low = valid & (z <= -.16) & (np.hypot(x, y) <= TURN_RADIUS_M)
-        _insert(low_hits, x[low], y[low], MIN_RANGE)
+    if self_hits is not None:
+        # Classify before deskew, but tag the corresponding deskewed beam.
+        # Never substitute a farther return on that beam in the map.
+        inside = valid & map_body_mask(xyz)
+        _insert(self_hits, x[inside], y[inside], MIN_RANGE)
     return _beams(x[valid], y[valid])
 
 
@@ -132,6 +142,39 @@ def _beams(x, y, minimum=20):
     return ranges.tolist() if np.isfinite(ranges).sum() >= minimum else None
 
 
+def _supported(x, y, distances, history):
+    """Find a prior endpoint within one cell plus beam quantization error."""
+    import numpy as np
+
+    found = np.zeros(len(x), dtype=bool)
+    if not history or not len(x):
+        return found
+    previous_x = np.concatenate([u for _, u, _ in history])
+    previous_y = np.concatenate([v for _, _, v in history])
+    if not len(previous_x):
+        return found
+
+    # Bin once per scan. The largest test radius fits in one bin, so search
+    # three strips of three bins rather than allocating a beams x history matrix.
+    step = math.tau/BEAMS
+    side = math.hypot(MAP_RESOLUTION, MAX_RANGE*step)
+    col = np.floor(previous_x/side).astype(np.int64)
+    stride = col.max()-col.min()+3
+    keys = np.floor(previous_y/side).astype(np.int64)*stride + col
+    order = keys.argsort()
+    centre = np.floor(y/side).astype(np.int64)*stride + np.floor(x/side).astype(np.int64)
+    rows = (centre[:, None] + np.array([-stride, 0, stride])).ravel()
+    start = np.searchsorted(keys, rows-1, sorter=order)
+    count = np.searchsorted(keys, rows+2, sorter=order) - start
+    # Expand only candidate pairs and check the actual Euclidean distance.
+    current = np.repeat(np.arange(len(rows))//3, count)
+    prev = order[np.arange(len(current)) + np.repeat(start-(count.cumsum()-count), count)]
+    d2 = (x[current]-previous_x[prev])**2 + (y[current]-previous_y[prev])**2
+    tolerance_sq = MAP_RESOLUTION**2 + (distances*step)**2
+    found[current[d2 <= tolerance_sq[current]]] = True
+    return found
+
+
 def _command(namespace):
     from ament_index_python.packages import get_package_prefix
 
@@ -144,7 +187,7 @@ def _command(namespace):
     params = {
         "mode": "mapping", "use_map_saver": "false", "enable_interactive_mode": "false",
         "scan_topic": namespace + "/slam_scan", "map_frame": "map", "odom_frame": "odom",
-        "base_frame": "base_link", "resolution": .05, "max_laser_range": MAX_RANGE,
+        "base_frame": "base_link", "resolution": MAP_RESOLUTION, "max_laser_range": MAX_RANGE,
         "min_laser_range": MIN_RANGE, "transform_publish_period": .05,
         "transform_timeout": .5,
         "map_update_interval": .5, "minimum_time_interval": .05,
@@ -200,7 +243,8 @@ class Slam:
         self._pending = deque(maxlen=32)
         self._still_scans = deque(maxlen=6)
         self._moving_scans = deque(maxlen=4)
-        self._near_hits = deque(maxlen=6)
+        self._map_hits = deque(maxlen=48)  # 3 s of UTLidar scans at 16 Hz
+        self.map_self_hits = 0
         self.unconfirmed_map_hits = 0
         self._near = deque(maxlen=10)
         self._recent = deque(maxlen=10)
@@ -352,9 +396,9 @@ class Slam:
         excluded.update(floor)
         import numpy as np
         rays = np.full(BEAMS, np.inf) if self.tracking else None
-        low_hits = np.full(BEAMS, np.inf, dtype=np.float32)
+        self_hits = np.full(BEAMS, np.inf, dtype=np.float32)
         ranges = _project(cloud, excluded, twist=odom.twist.twist, offset_s=(stamps[0]-stamps[1])*1e-9,
-                          rays=rays, low_hits=low_hits)
+                          rays=rays, self_hits=self_hits)
         # A scan can have too few distinct beams for SLAM while still
         # measuring a nearby obstruction or crossing the forward corridor.
         nearby = []
@@ -366,6 +410,8 @@ class Slam:
                 merge_clearance(near, extra)
                 nearby.extend(extra[(abs(extra[:, 0]) < .75) & (abs(extra[:, 1]) < .75), :2].tolist())
                 if ranges is not None:
+                    inside = extra[map_body_mask(extra)]
+                    _insert(self_hits, inside[:, 0], inside[:, 1], MIN_RANGE)
                     other = _beams(extra[:, 0], extra[:, 1], minimum=0)
                     ranges = list(map(min, ranges, other))
         received = time.monotonic()
@@ -387,10 +433,12 @@ class Slam:
         local_odom.header.stamp = scan.header.stamp
         self._nav_odom.publish(local_odom)
         self._scan.publish(scan)
-        keyframe = self._mapping_ranges(stamps[0], pose, ranges, low_hits)
+        keyframe = self._mapping_ranges(stamps[0], pose, ranges, self_hits)
         self.pose_stamp = scan.header.stamp
         self._odom = pose
         self._seen["同步点云和里程计"] = time.monotonic()
+        if not any(map(math.isfinite, keyframe)):
+            return
         # Record all /scan messages. Feed the mapper through startup, then
         # integrate short translations, in-place turns and periodic stationary
         # samples. Retry until /pose confirms the scan was actually accepted.
@@ -400,43 +448,43 @@ class Slam:
             scan.ranges = keyframe
             self._slam_scan.publish(scan)
 
-    def _mapping_ranges(self, stamp, pose, ranges, low_hits):
-        """Keep a lone low hit out of the permanent map until it has spatial support.
+    def _mapping_ranges(self, stamp, pose, ranges, self_hits):
+        """Require independent observations of each endpoint before SLAM fusion.
 
-        A second beam or a second scan must see the same 5 cm patch. Compare
-        in odom so body motion does not turn unrelated hits into support.
-        The live scan, clearance checks and raw recording retain every hit.
+        Positions are in odom, so a turn can move a wall to a different beam.
+        The confirmation window holds only original observations. Older ranges
+        never enter the keyframe through this window or vote for themselves.
         """
         import numpy as np
 
-        while self._near_hits and not 0 < stamp-self._near_hits[0][0] <= 350_000_000:
-            self._near_hits.popleft()
+        history = self._map_hits
+        if history and not 0 < stamp-history[-1][0] <= MERGE_NS:
+            history.clear()
+            self._still_scans.clear()
+            self._moving_scans.clear()
+        while history and stamp-history[0][0] > SUPPORT_NS:
+            history.popleft()
+
         scan = np.asarray(ranges)
-        indices = np.flatnonzero(scan <= TURN_RADIUS_M + .05)
-        if not len(indices):
-            return self._keyframe_ranges(stamp, pose, ranges)
+        seen = np.isfinite(scan)
+        body = seen & (self_hits == scan)
+        self.map_self_hits += int(body.sum())
+        indices = np.flatnonzero(seen & ~body)
+        distances = scan[indices]
         angles = indices * (math.tau/BEAMS) - math.pi + pose.yaw
-        points = np.column_stack((pose.x + scan[indices]*np.cos(angles),
-                                  pose.y + scan[indices]*np.sin(angles)))
-        self._near_hits.append((stamp, points))
-        pending = []
-        for i in np.flatnonzero(low_hits[indices] == scan[indices]):
-            # Count the current sample once. Merged keyframes never vote.
-            if sum(np.count_nonzero(np.sum((hits-points[i])**2, axis=1) <= .05**2)
-                   for _, hits in self._near_hits) == 1:
-                pending.append(indices[i])
-        if not pending:
-            return self._keyframe_ranges(stamp, pose, ranges)
-        self.unconfirmed_map_hits += len(pending)
-        # Do not let a farther point behind the pending hit clear its cell,
-        # either from this scan or from the keyframe history.
-        single = list(ranges)
-        for i in pending:
-            single[i] = math.inf
-        merged = self._keyframe_ranges(stamp, pose, single)
-        for i in pending:
-            if merged[i] > ranges[i]:
-                merged[i] = math.inf
+        x = pose.x + distances*np.cos(angles)
+        y = pose.y + distances*np.sin(angles)
+        pending = ~_supported(x, y, distances, history)
+        history.append((stamp, x, y))
+        self.unconfirmed_map_hits += int(pending.sum())
+
+        blocked = body.copy()
+        blocked[indices[pending]] = True
+        single = np.where(blocked, np.inf, scan)
+        merged = self._keyframe_ranges(stamp, pose, single.tolist())
+        # Never clear through an occlusion, including via a cached wall.
+        for index in np.flatnonzero(blocked):
+            merged[index] = math.inf
         return merged
 
     def _keyframe_ranges(self, stamp, pose, ranges):
@@ -448,7 +496,7 @@ class Slam:
         while self._still_scans:
             start, previous, _ = self._still_scans[0]
             dx, dy, angle = previous.delta(pose)
-            if (0 <= stamp-start <= 350_000_000 and
+            if (0 <= stamp-start <= MERGE_NS and
                     math.hypot(dx, dy) < .003 and abs(angle) < .002):
                 break
             self._still_scans.popleft()
@@ -464,7 +512,7 @@ class Slam:
         import numpy as np
 
         history = self._moving_scans
-        while history and not 0 < stamp-history[0][0] <= 350_000_000:
+        while history and not 0 < stamp-history[0][0] <= MERGE_NS:
             history.popleft()
         current = np.asarray(ranges)
         indices = np.flatnonzero(np.isfinite(current))

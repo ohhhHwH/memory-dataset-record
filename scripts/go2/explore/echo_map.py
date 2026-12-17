@@ -15,7 +15,7 @@ import numpy as np
 
 from ..control.self_filter import LegFilter
 from ..control.state import timestamp
-from .slam import Slam
+from .slam import Slam, map_body_mask
 
 
 def _data(cloud, frame):
@@ -96,9 +96,13 @@ class Echoes:
             self.legs.samples = slam.legs.samples.copy()
             times = anchor[1] + (stamp-anchor[0])*1e-9 + t.astype(float)
             leg[list(self.legs.classify_xyz(xyz, times=times))] = True
-        rejected = visible & (body | mounts | leg)
+        # Include the additional mapping footprint in the green layer, but
+        # count it separately from returns matching the smaller fixed body.
+        envelope = visible & map_body_mask(xyz) & ~(body | mounts | leg)
+        rejected = (visible & (body | mounts | leg)) | envelope
         near = visible & ~rejected & (np.hypot(x, y) <= .5)
-        self.counts.update(raw_body=int((visible & body).sum()), raw_accessory=int((visible & mounts).sum()),
+        self.counts.update(raw_body=int((visible & body).sum()), raw_envelope=int(envelope.sum()),
+                           raw_accessory=int((visible & mounts).sum()),
                            raw_leg=int((visible & leg & ~mounts).sum()), unresolved=int(near.sum()))
         px, py, angle = slam.pose
         c, s = math.cos(angle), math.sin(angle)
@@ -119,6 +123,7 @@ class Echoes:
                     height=info.height, resolution=info.resolution, origin=[p.x, p.y, p.z],
                     origin_yaw=yaw, pose=list(s.pose), matches=s._match_count, known=int((a>=0).sum()),
                     occupied=int((a>=65).sum()), body=s.self_filter.body_count,
+                    map_self_hits=s.map_self_hits, unconfirmed_map_hits=s.unconfirmed_map_hits,
                     accessory=s.self_filter.accessory_count, legs=s.legs.count,
                     floor=s.floor.count if s.floor else 0, **self.counts)
         green, other = cells(self_hits, meta), cells(uncertain, meta)

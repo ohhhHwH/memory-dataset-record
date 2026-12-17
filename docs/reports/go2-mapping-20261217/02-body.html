@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用机身外廓识别近场自身回波 · GO2 二维建图</title><style>
+*{box-sizing:border-box}body{margin:0;color:#162e38;background:#f0f4f4;font:16px/1.7 system-ui,"Noto Sans CJK SC",sans-serif}
+main{width:min(1050px,94%);margin:auto;padding:22px 0 36px}
+header,summary,.key{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+header{font-size:14px;border-bottom:1px solid #becfcf;padding:6px 0 16px}
+header b,.eyebrow,h3{color:#086658}h1{font-size:clamp(27px,4vw,42px);line-height:1.28;margin:28px 0 10px}
+h2{font-size:22px;margin:28px 0 10px}h3{font-size:17px;margin:0 0 6px}
+p{margin:6px 0 12px}.intro{font-size:18px;max-width:52em}aside,section,details{border:1px solid #cfdbdb;border-radius:12px;background:white;padding:18px 20px}
+aside{background:#e1f1ec;border-color:#bcded5}
+.nums,.two{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:18px 0}
+.nums section{padding:13px 18px}.nums b{font-size:clamp(22px,3vw,30px);color:#075f55;display:block}
+small,footer,.muted,figcaption{font-size:14px;color:#435f6a}
+footer{border-top:1px solid #c9d7d6;margin-top:26px;padding:16px 4px;overflow-wrap:anywhere}
+.two{grid-template-columns:1fr 1fr}figure{margin:0}figcaption{padding:6px 0 0}
+details{padding:0 16px;margin:10px 0}summary{cursor:pointer;font-weight:600;padding:13px 0}
+summary:after{content:'展开 ＋';font-size:14px;color:#086658}details[open] summary:after{content:'收起 －'}
+.key{font-size:14px;margin:12px 0;justify-content:flex-start;gap:10px 24px}
+.key i{display:inline-block;width:13px;height:13px;border-radius:2px;background:var(--c);margin-right:4px;vertical-align:-1px;border:1px solid #53667555}
+.table{overflow-x:auto;border-radius:10px;border:1px solid #cfdbdb;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:tabular-nums;background:white;white-space:nowrap}
+td,th{border-bottom:1px solid #dfe6e6;text-align:right;padding:9px 13px}
+td:first-child,th:first-child{text-align:left}th,tfoot{background:#e0eaea}tfoot{font-weight:600}
+svg{display:block;width:100%;height:auto;border-radius:7px}code{font:0.92em monospace;overflow-wrap:anywhere}li{margin:8px 0}ul,ol{padding-left:1.45em}strong{color:#095c51}
+@media(max-width:680px){.nums,.two{grid-template-columns:1fr;gap:8px}.nums section{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:10px}.nums small{width:100%}section,aside{padding:14px}details{padding:0 11px}td,th{padding:8px}body{font-size:15px}.intro{font-size:16px}h2{font-size:20px}}
+@media print{body{background:white}main{width:98%}details,figure,.table,.nums{break-inside:avoid}}
+</style></head>
+<body><main>
+<header><div class="eyebrow">GO2　 /　 二维建图　 ·　 2026.12.17</div><b>02　实机录制加人工注入</b></header>
+<h1>用机身外廓识别近场自身回波</h1>
+<p class="intro">保持机身两侧的真实近障碍可见。测试在同一批实机录制的副本中加入已知坐标的回波，检验它们是否进入二维建图输入。</p>
+<div class="nums">
+<section>机身外廓内的注入点<b>3,819 / 3,819</b><small>全部被建图过滤，实时扫描均可见</small></section>
+<section>侧方 26 厘米的对照点<b>1,268 / 1,273</b><small>每段第一帧等待确认，随后均保留</small></section>
+<section>原录制新增机身命中<b>0 次</b><small>本轮没有自然命中新外廓的样本</small></section>
+</div>
+<aside><strong>验证范围</strong>　5 段录制使用的是驱动输出的 <code>cloud_base</code>。这些点云里没有落在新增机身范围的最近点。以下数字检验过滤逻辑，无法据此断定现场腿部或附件回波已全部消失。</aside>
+<h2>同样距离的点，位置不同会怎样处理</h2>
+<div class="two">
+<section>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 396" role="img" aria-label="俯视 GO2 建图外廓的前后左右尺寸及四个注入点">
+<rect width="500" height="396" fill="#f3f7f8"/>
+<g font-size="16" fill="#254653" text-anchor="middle">
+<rect x="90" y="90" width="320" height="200" rx="2" fill="#bbe3d1" stroke="#08785d" stroke-width="2"/>
+<rect x="110" y="102" width="280" height="176" fill="#e4f3eb" stroke="#3d8477" stroke-width="1.5" stroke-dasharray="5 4"/>
+<path d="M60 190H448l-10 -6m10 6 -10 6M250 65V313" stroke="#99b0b5" fill="none"/>
+<text x="457" y="173">前</text><text x="49" y="173">后</text><text x="250" y="181">机身中心</text>
+<text x="250" y="225">原固定躯干</text><text x="250" y="247">70 × 44 厘米</text>
+<path d="M98 190V151H146M402 190V151H363M250 94V58M250 294V334" fill="none" stroke="#1d514e"/>
+<g fill="#08785d" stroke="#fff" stroke-width="2.5">
+<circle cx="402" cy="190" r="7"/><circle cx="94" cy="190" r="7"/><circle cx="250" cy="94" r="7"/></g>
+<circle cx="250" cy="294" r="7" fill="#cb5d1c" stroke="#fff" stroke-width="2.5"/>
+<g font-weight="bold" fill="#06694e"><text x="250" y="48">左侧 24 厘米</text><text x="142" y="143">后 39 厘米</text><text x="360" y="143">前 38 厘米</text></g>
+<text x="250" y="356" font-weight="bold" fill="#aa470e">右侧 26 厘米</text>
+</g></svg>
+<figcaption>俯视示意图按坐标绘制。绿色圆点位于新增建图外廓内，橙色点位于外侧 1 厘米处。</figcaption>
+</section>
+<section><h3>根据采样时的机身坐标判定</h3>
+<p>原先固定躯干范围为前后各 35 厘米、左右各 22 厘米。超出固定躯干的回波即使贴着机身端部，也可能进入地图。固定回波通常会重复出现，仅靠跨帧确认无法排除它们。</p>
+<p>建图额外采用 GO2 的 80 × 50 厘米未膨胀外廓。相对机身中心，前后各 40 厘米、左右各 25 厘米。高度取建图带内且不高于机身上界的部分，即 −21 &lt; z ≤ 12 厘米。仍沿用 22 厘米最小投影距离。</p>
+<p>机载雷达先判定采样时的位置，再把标记对应到运动补偿后的方向。已标定的 MID-360 同样按机身坐标处理。已有附件和关节模型继续生效。</p>
+</section></div>
+<h2>同一批 1,273 帧的注入结果</h2>
+<div class="table"><table><thead><tr><th>相对位置</th><th>高度</th><th>实时扫描可见</th><th>进入建图候选</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>正前 38 cm</td><td>+1 cm</td><td>1,273</td><td>0</td><td>机身内</td></tr>
+<tr><td>正后 39 cm</td><td>−19 cm</td><td>1,273</td><td>0</td><td>机身内</td></tr>
+<tr><td>左侧 24 cm</td><td>−5 cm</td><td>1,273</td><td>0</td><td>机身内</td></tr>
+<tr><td>右侧 26 cm</td><td>−5 cm</td><td>1,273</td><td>1,268</td><td>机身外</td></tr>
+</tbody></table></div>
+<p>在内存中为每帧追加四个点，沿用帧末采样时间和原始里程计。逐帧调用建图处理函数，按运动补偿后的方向检查实时扫描和建图候选。外侧点按同束与输入距离差小于 3 厘米计为保留。候选计数发生在关键帧抽取之前，最终地图的占据格数量另行统计。</p>
+<h2>现场核对方法</h2>
+<ul>
+<li>建图结束后可在 <code>map_saved.map_self_hits</code> 查看额外过滤的最近射线数。固定躯干、附件和腿部回波另有各自的点数统计。</li>
+<li>原地对照图中，绿色覆盖机身、附件和腿部模型命中的回波。<code>raw_envelope</code> 是仅命中新增外廓的原始点数，可能包含驱动已经去掉的原始点。</li>
+<li>本修改只改变建图输入和诊断标记。实时避障仍保留这些新增范围内的测量，旧地图的占据格也不会自动消失。若现场仍因近处回波停车，需对照实时扫描和运动时的关节记录查明来源。</li>
+</ul>
+<p class="muted">涉及 <code>scripts/go2/control/self_filter.py</code>、<code>scripts/go2/explore/slam.py</code>、<code>echo_map.py</code> 与 <code>worker.py</code>。</p>
+<footer>ROBONIX-UNITREE　·　GO2 独立 Explore　·　对照基线 <code>24c4c9c</code><br>
+输入取自 <code>go2_field_20261217_103505/raw/nav_*</code> 的机身点云与里程计。离线处理使用本地副本及只读挂载，原始记录保持不变。本轮未部署到 GO2，也没有下发运动指令。</footer></main></body></html>

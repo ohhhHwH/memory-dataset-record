@@ -20,7 +20,109 @@ from scripts.go2.control.guard import Pose
 
 class SlamUnit(unittest.TestCase):
     @unittest.skipUnless(find_spec("numpy"), "NumPy required")
-    def test_isolated_low_hit_stays_in_live_scan_but_needs_support_in_map(self):
+    def test_support_index_matches_all_pairs_across_grid_edges(self):
+        import numpy as np
+        from scripts.go2.explore.slam import MAP_RESOLUTION, _supported
+
+        rng = np.random.default_rng(42)
+        d = rng.uniform(.22, 12., size=BEAMS)
+        angle = np.arange(BEAMS)*math.tau/BEAMS
+        x, y = d*np.cos(angle)-2.7, d*np.sin(angle)+1.3
+        self.assertFalse(_supported(x, y, d, []).any())
+        self.assertFalse(_supported(x, y, d, [(0, x[:0], y[:0])]).any())
+        for prev_x in [x+.06, np.full_like(x, -2.7)]:
+            prev_y = y+rng.uniform(-.07, .07, size=BEAMS)
+            history = [(0, prev_x[:300], prev_y[:300]), (1, prev_x[300:], prev_y[300:])]
+            dist = (x[:, None]-prev_x)**2 + (y[:, None]-prev_y)**2
+            want = dist.min(axis=1) <= MAP_RESOLUTION**2 + (d*math.tau/BEAMS)**2
+            np.testing.assert_array_equal(_supported(x, y, d, history), want)
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_support_follows_world_point_and_expires_without_recycling(self):
+        import numpy as np
+        from scripts.go2.explore.slam import SUPPORT_NS
+
+        slam = Slam(None, "/go2_init_echo")
+        none = np.full(BEAMS, np.inf)
+        still = Pose(0., 0., 0., 0., 0.)
+        front, right = BEAMS//2, BEAMS//4
+
+        def frame(ms, pose, i=None, r=None):
+            ranges = none.copy()
+            if i is not None:
+                ranges[i] = r
+            return slam._mapping_ranges(ms*1_000_000, pose, ranges, none)
+
+        self.assertTrue(math.isinf(frame(0, still, front, 2.)[front]))
+        self.assertTrue(math.isinf(frame(0, still, front, 2.)[front]))
+        # The same wall appears on another beam after a translation and turn.
+        turn = Pose(.15, 0., math.pi/2, 0., .1)
+        self.assertAlmostEqual(frame(80, turn, right, 1.85)[right], 1.85)
+        # A point that travels with the chassis is not support at the new pose.
+        self.assertTrue(math.isinf(frame(150, Pose(.25, 0., math.pi/2, .1, 0.), right, 1.85)[right]))
+        for ms in range(250, SUPPORT_NS//1_000_000+201, 100):
+            frame(ms, turn)
+        expired = SUPPORT_NS//1_000_000+300
+        self.assertTrue(math.isinf(frame(expired, turn, right, 1.85)[right]))
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_unstable_near_hit_cannot_clear_through_a_cached_wall(self):
+        import numpy as np
+
+        slam = Slam(None, "/go2_init_echo")
+        still = Pose(0., 0., 0., 0., 0.)
+        body = np.full(BEAMS, np.inf)
+        scan = [math.inf]*BEAMS
+        for i, distance in enumerate([3., 3., 1., 1.25, 1.5, 3.]):
+            scan[360] = distance
+            current = slam._mapping_ranges(i*60_000_000, still, scan, body)
+            self.assertEqual(current[360], 3. if i in (1, 5) else math.inf)
+            self.assertEqual(scan[360], distance)
+        self.assertEqual(slam.unconfirmed_map_hits, 4)
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_map_only_footprint_respects_height_and_width(self):
+        import numpy as np
+        from scripts.go2.control.guard import cloud_ranges
+
+        still = Pose(0., 0., 0., 0., 0.)
+        for point, suppressed in [
+                ((.38, 0., .01), True), ((-.39, 0., -.19), True),
+                ((0., .24, -.05), True), ((0., -.26, -.05), False),
+                ((.38, 0., .16), False), ((.41, 0., -.15), False),
+                ((.18, .38, -.14), False)]:
+            with self.subTest(point=point):
+                slam = Slam(None, "/go2_init_echo")
+                pts = [point]+[(1.5, i*.04, .0) for i in range(40)]
+                cloud = NS(header=NS(frame_id="base_link"), height=1, point_step=12,
+                           is_bigendian=False, width=len(pts), data=np.asarray(pts, "<f4").tobytes(),
+                           fields=[NS(name=n, offset=i*4, datatype=7) for i, n in enumerate("xyz")])
+                body = np.full(BEAMS, np.inf, dtype=np.float32)
+                live = _project(cloud, self_hits=body)
+                beam = int(np.argmin(live))
+                for t in (0, 60_000_000):
+                    keyframe = slam._mapping_ranges(t, still, live, body)
+                self.assertEqual(slam.map_self_hits, 2 if suppressed else 0)
+                self.assertEqual(keyframe[beam], math.inf if suppressed else live[beam])
+                self.assertAlmostEqual(live[beam], math.hypot(*point[:2]))
+                self.assertAlmostEqual(cloud_ranges(cloud)["turn-left"], live[beam])
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_motion_compensation_preserves_acquisition_body_classification(self):
+        import numpy as np
+
+        twist = NS(linear=NS(x=.25, y=0.), angular=NS(z=0.))
+        points = [(1.5, i*.04, 0., 0.) for i in range(40)]+[(.398, 0., 0., .064)]
+        cloud = NS(header=NS(frame_id="base_link"), height=1, point_step=16,
+                   is_bigendian=False, width=len(points), data=np.asarray(points, "<f4").tobytes(),
+                   fields=[NS(name=n, offset=i*4, datatype=7) for i, n in enumerate((*"xyz", "time"))])
+        body = np.full(BEAMS, np.inf, dtype=np.float32)
+        live = _project(cloud, twist=twist, self_hits=body)
+        self.assertAlmostEqual(live[360], .414)
+        self.assertEqual(body[360], live[360])
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_only_independent_scans_confirm_returns_at_any_height(self):
         import numpy as np
         from scripts.go2.control.guard import Obstructed, check_range, cloud_ranges
 
@@ -31,27 +133,66 @@ class SlamUnit(unittest.TestCase):
                        is_bigendian=False, width=len(points), data=np.array(points, "<f4").tobytes(),
                        fields=[NS(name=n, offset=i*4, datatype=7) for i, n in enumerate("xyz")])
             hits = np.full(BEAMS, np.inf, dtype=np.float32)
-            scan = _project(cloud, low_hits=hits)
+            scan = _project(cloud, self_hits=hits)
             return cloud, scan, hits
 
         # Actual single right-rear ray from the blocked exploration recording.
         hit = (-.1706, -.3745, -.2074)
-        cloud, scan, low = sample(hit)
+        cloud, scan, body = sample(hit)
         beam = 131
         slam = Slam(None, "/go2_init_unit")
-        first = slam._mapping_ranges(0, still, scan, low)
+        first = slam._mapping_ranges(0, still, scan, body)
         self.assertAlmostEqual(scan[beam], .4115, places=3)
         self.assertTrue(math.isinf(first[beam]))
         with self.assertRaises(Obstructed):
             check_range(cloud_ranges(cloud), "turn-left")
-        self.assertEqual(slam._mapping_ranges(60_000_000, still, scan, low)[beam], scan[beam])
-        self.assertTrue(math.isinf(slam._mapping_ranges(500_000_000, still, scan, low)[beam]))
+        self.assertEqual(slam._mapping_ranges(60_000_000, still, scan, body)[beam], scan[beam])
+        self.assertTrue(math.isinf(slam._mapping_ranges(500_000_000, still, scan, body)[beam]))
         moved = Pose(.12, 0., 0., .1, 0.)
-        self.assertTrue(math.isinf(slam._mapping_ranges(550_000_000, moved, scan, low)[beam]))
+        self.assertTrue(math.isinf(slam._mapping_ranges(550_000_000, moved, scan, body)[beam]))
         for extra in ((hit, (-.18, -.373, -.20)), ((hit[0], hit[1], -.10),)):
             slam = Slam(None, "/go2_init_unit")
-            _, scan, low = sample(*extra)
-            self.assertEqual(slam._mapping_ranges(0, still, scan, low)[beam], scan[beam])
+            _, scan, body = sample(*extra)
+            # A simultaneous burst (even on neighbouring beams) is one observation.
+            self.assertTrue(math.isinf(slam._mapping_ranges(0, still, scan, body)[beam]))
+            self.assertEqual(slam._mapping_ranges(60_000_000, still, scan, body)[beam], scan[beam])
+
+    @unittest.skipUnless(find_spec("numpy") and find_spec("sensor_msgs"), "ROS messages required")
+    def test_fused_scan_routes_only_confirmed_external_returns_to_slam(self):
+        import numpy as np
+        from nav_msgs.msg import Odometry
+        from sensor_msgs.msg import PointCloud2, PointField
+        from scripts.go2.control.guard import Obstructed
+
+        odom = Odometry()
+        odom.header.frame_id, odom.child_frame_id = "odom", "base_link"
+        odom.pose.pose.orientation.w = 1.
+        points = [(1.5, i*.04, 0.) for i in range(40)]+[(-.39, 0., -.15)]
+        cloud = PointCloud2(height=1, width=len(points), point_step=12)
+        cloud.header.frame_id = "base_link"
+        cloud.fields = [PointField(name=k, offset=i*4, datatype=7, count=1) for i, k in enumerate("xyz")]
+        cloud.data = np.asarray(points, "<f4").tobytes()
+        clock = NS(now=lambda: NS(to_msg=lambda: cloud.header.stamp))
+        slam = Slam(NS(get_clock=lambda: clock), "/go2_init_fusion", tracking=True)
+        live, mapped = [], []
+        slam._tf = slam._nav_odom = NS(publish=lambda msg: None)
+        slam._scan = NS(publish=lambda msg: live.append(list(msg.ranges)))
+        slam._slam_scan = NS(publish=lambda msg: mapped.append(list(msg.ranges)))
+        extra = np.array([[.38, 0., .02], [0., .39, 0.]])
+        slam.mid360 = NS(observations=lambda *_: extra)
+        for frame in range(2):
+            odom.header.stamp.sec = cloud.header.stamp.sec = 10
+            odom.header.stamp.nanosec = cloud.header.stamp.nanosec = frame*60_000_000
+            slam._on_pair(cloud, odom)
+        self.assertEqual((len(live), len(mapped), slam.map_self_hits), (2, 1, 4))
+        for scan in live:
+            self.assertAlmostEqual(scan[0], .39)
+            self.assertAlmostEqual(scan[360], .38)
+        self.assertTrue(math.isinf(mapped[0][0]))
+        self.assertTrue(math.isinf(mapped[0][360]))  # No wall through the nearer hit.
+        self.assertAlmostEqual(mapped[0][540], .39)
+        with self.assertRaises(Obstructed):
+            slam.check_clearance("forward")
 
     @unittest.skipUnless(find_spec("numpy") and find_spec("sensor_msgs"), "ROS messages required")
     def test_sparse_xyz_scan_still_vetoes_clearance_without_publishing_a_map_scan(self):

@@ -35,12 +35,12 @@ class EchoMapTest(unittest.TestCase):
         grid.data[22*40+20] = 100
         original = grid.data.copy()
         slam = NS(grid=grid, pose=(0., 0., math.pi/2), legs=legs, self_filter=SelfFilter(legs),
-                  _match_count=2, floor=None)
+                  _match_count=2, floor=None, map_self_hits=2, unconfirmed_map_hits=4)
         e = Echoes(slam)
-        # The driver has removed the final three near returns. One is body,
-        # one is outside the body and one lies below the mapping height band.
+        # The driver removed the final four returns. Only the fixed body
+        # and the extended mapping envelope should appear in green.
         points = np.array([(1., 0., .1), (1., 1., .1), (2., 1., .1), (2., 0., .2),
-                           (.12, -.02, -.15), (.41, .04, .05), (.24, .1, -.32)])
+                           (.12, -.02, -.15), (.41, .04, .05), (.24, .1, -.32), (.38, .02, .03)])
         base = self.cloud(points[:4], "base_link")
         local = (points - [.28, 0., 0.]) @ np.array([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]])
         e.pair(self.cloud(local, "utlidar_lidar", stamp=9), base)
@@ -50,9 +50,11 @@ class EchoMapTest(unittest.TestCase):
             path = Path(tmp)/"map.npz"
             m = e.save(path)
             self.assertEqual((m["pairs"], m["raw_body"], m["unresolved"]), (1, 1, 1))
-            self.assertEqual((m["self_cells"], m["occupied_overlap"]), (1, 1))
+            self.assertEqual((m["raw_envelope"], m["map_self_hits"], m["unconfirmed_map_hits"]), (1, 2, 4))
+            self.assertEqual((m["self_cells"], m["occupied_overlap"]), (2, 1))
             with np.load(path) as out:
                 self.assertEqual(out["self_hits"][22, 20], 1)
+                self.assertEqual(out["self_hits"][27, 19], 1)
                 self.assertEqual(out["uncertain"][28, 19], 1)
                 np.testing.assert_array_equal(out["data"].ravel(), original)
         np.testing.assert_array_equal(grid.data, original)

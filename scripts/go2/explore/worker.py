@@ -175,6 +175,7 @@ class Runtime:
         self.outputs.publish(self.slam)
         self.emit("map_saved", generation=self.args.generation, map_recoveries=self.map_recoveries,
                   mid360_points=self.slam.mid360.samples if self.slam.mid360 else 0,
+                  map_self_hits=self.slam.map_self_hits,
                   unconfirmed_map_hits=self.slam.unconfirmed_map_hits,
                   body_returns=self.slam.self_filter.body_count,
                   accessory_returns=self.slam.self_filter.accessory_count,
