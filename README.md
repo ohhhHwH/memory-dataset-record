@@ -4,7 +4,7 @@
 
 本仓库中的 Explore 可以独立运行，无需启动 Robonix、Atlas 或 Console。全程探索需要 ROS 2 Humble 的 Nav2、slam_toolbox 和重新构建的 SDK2 工作进程。用 `./bin/go2_init_map.sh --explore-all` 只检查起点并导出局部观测。确认场地封闭、无外接线、净空并有急停看护后，执行 `./bin/go2_init_map.sh --explore-all --confirm-clear` 会启动私有 Nav2，持续跟踪前沿目标、避障、重规划，并自动录制和导出。默认跳过数据集校验，只有加 `--validate-dataset` 才执行。全程默认采用 Robonix 的 `frontier_greedy`，不设总时长上限。支持 `--explore-strategy mrtsp` 和 `--resume-map 会话目录`。单雷达可加 `--no-mid360`，已标定双雷达可加 `--mid360-extrinsics 标定文件`。最终检查 `GO2_RESULT`，`BLOCKED` 表示未完成探索。
 
-在 GO2 Jetson 上先执行 `./bin/go2_move.sh build`。用 `./bin/go2_move.sh check --camera` 核对相机、姿态、点云和各方向限制。
+在 GO2 Jetson 上先执行 `./bin/go2_move.sh build`。用 `./bin/go2_move.sh check --camera` 核对相机、姿态、点云和各方向限制。全程 Explore 会在每个 Nav2 导航段起步前自动关闭 GO2 板载避障，保留 Nav2 碰撞预测和本地近场检查，段末停车后尝试恢复原开关状态。[查看适用范围及回执](docs/go2-init-map.md#板载避障开关)
 用 `./bin/go2_move.sh turn-pair --camera` 预览左右转。普通动作命令默认只预览，实机执行条件见指南。
 
 在 Jetson 上用 `./bin/record_session.sh --platform go2 --probe` 检查实时传感器和 ROS 图。

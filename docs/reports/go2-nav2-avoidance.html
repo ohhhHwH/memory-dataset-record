@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GO2 · Explore 启动前的板载避障设置</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;color:#163341;background:#edf4f4;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+main{max-width:900px;margin:auto;padding:clamp(16px,4vw,40px);background:#fff;border-top:5px solid #13776b}
+h1,h2{line-height:1.4;margin:10px 0}h1{font-size:clamp(24px,4vw,34px)}h2{font-size:21px;margin-top:24px}
+p{margin:8px 0}a,b,small{color:#056e63}aside{background:#eff7f5;padding:12px 16px;margin:16px 0}
+code{font-size:.9em;color:#245572}table{width:100%;border-collapse:collapse;font-size:15px}
+td,th{border-bottom:1px solid #dbe5e5;padding:10px 6px;text-align:left;vertical-align:top}th{background:#edf4f4}td:first-child{width:38%}
+footer{border-top:1px solid #dbe5e5;margin-top:24px;padding-top:14px;color:#506875;font-size:14px}
+</style>
+</head>
+<body><main>
+<small>GO2　/　EXPLORE　/　2026.12.17</small>
+<h1>每段 Nav2 导航前，确认板载避障已关闭</h1>
+<p>旧版使用 SportClient 切换步态、下发速度和停车，没有读取或设置 GO2 的板载避障开关。历史录制缺少该状态，无法据此断定它曾阻止起步。</p>
+<aside><b>适用范围</b>　仅限已授权的全程 Explore，包含四段环扫。观察、预检、单独短动作、定步测试和停止命令不修改开关。Nav2 碰撞预测、实时雷达和栅格检查、遥控接管及心跳停车保持生效。</aside>
+<h2>运行时序</h2>
+<ol>
+<li>每个目标建立独立 SDK 工作进程。初始停车、步态与静止检查完成后，跟踪程序发送 <code>NAV2</code>。</li>
+<li>工作进程通过 <a href="https://github.com/unitreerobotics/unitree_sdk2/blob/main/include/unitree/robot/go2/obstacles_avoid/obstacles_avoid_client.hpp">Unitree 的 ObstaclesAvoidClient</a> 读取开关。原来已关则不写，原来开启则关闭并回读。只有得到关闭确认，才接受跟踪速度包。</li>
+<li>行进中沿用 SportClient 和 180 ms 心跳。开关读写不占用速度循环。每段结束先请求停车，如本段尝试过关闭则恢复开启并回读。中途取消或心跳中断也走这条路径。</li>
+</ol>
+<h2>如何看日志</h2>
+<p>以下为字段说明，未采集新的实机日志。控制台的 SDK 日志以 <code>GO2_AVOIDANCE</code> 开头。</p>
+<table>
+<thead><tr><th>日志或字段</th><th>含义</th></tr></thead>
+<tbody>
+<tr><td><code>before code=0 enabled=false</code></td><td>原本关闭，无需改写。该段不会主动把它打开。</td></tr>
+<tr><td><code>before … enabled=true</code><br><code>verify code=0 enabled=false</code></td><td>原本开启。已写入关闭并回读确认。仅有写入返回码不足以确认状态。</td></tr>
+<tr><td><code>AVOID_FAILED</code></td><td>未确认关闭。检查板载 SDK 服务和返回码，这一段没有发 Move。</td></tr>
+<tr><td><code>restored code=0 enabled=true</code></td><td>本段退出时已确认恢复开启。即使关闭请求的回复丢失，程序也会尝试恢复。</td></tr>
+<tr><td><code>AVOID_RESTORE_FAILED</code></td><td>未能确认恢复，程序报错退出。遇到此情况、断电或强制杀进程，须现场核实板载状态。</td></tr>
+<tr><td><code>onboard_avoidance_off_at_start</code></td><td>完整的 <code>navigation_leg</code> 回执中记录启动确认。实测位移仍需看里程计和目标到达记录。</td></tr>
+</tbody></table>
+<h2>升级和验证范围</h2>
+<p>同步源码后在 Jetson 执行 <code>./bin/go2_move.sh build</code> 重编工作进程。原 Explore 入口和参数不变。只更新 Python 端会导致旧程序无法完成新握手。</p>
+<p>本地已用 x86_64 的 Unitree SDK2 编译链接。未部署到 Jetson，未运行实机、仿真或数据集校验。板载服务返回值与切换时延仍待实机核实。</p>
+<footer>对应源码为 <code>sdk/go2/go2_sport_worker.cpp</code> 的 Nav2Avoidance、drive 和 run，以及 <code>scripts/go2/control/tracking.py</code> 与 <code>session.py</code>。另见 <a href="https://github.com/unitreerobotics/unitree_sdk2_python/blob/master/example/obstacles_avoid/obstacles_avoid_switch.py">官方开关读写和恢复示例</a>。</footer>
+</main></body></html>

@@ -41,6 +41,14 @@ python3 -c 'from scripts.go2.explore.nav2 import check_install; check_install()'
 
 去掉 `--confirm-clear` 可用同一入口只检查起点、保存局部观测，底盘不会获得运动控制权。若规划已有动作建议，会报告 `confirmation_required`。原始数据在 `raw/session_NNN/`。常规观察或指定步数的短测仍按下文分步导出。
 
+## 板载避障开关
+
+仅在已确认的全程 Explore 中，程序在每个 Nav2 导航段开始前配置板载避障，包括开场环扫的每个转向目标。升级程序后需在 Jetson 上重新执行 `./bin/go2_move.sh build`，使 SDK 工作进程与 Python 端使用同一版协议。启动参数不变。只观察、预检、停止、独立短动作和定步短测均不改动此开关。
+
+步态稳定后，程序使用 [Unitree SDK2 的 GO2 避障客户端](https://github.com/unitreerobotics/unitree_sdk2/blob/main/include/unitree/robot/go2/obstacles_avoid/obstacles_avoid_client.hpp) 读取当前值。原来开启时关闭并回读，原来关闭时保持不变。控制台的 `GO2_AVOIDANCE before` 给出原值，发生写入时再看 `verify`。未确认关闭则本段不发 Move。完成的 `navigation_leg` 记录 `onboard_avoidance_off_at_start=true`，实际位移仍看里程计。
+
+程序继续使用 SportClient 运动，保留 Nav2 碰撞预测、实时点云与栅格复核、接管和心跳停车。正常结束、取消或通信异常进入停车流程后，若本段尝试过关闭，工作进程会恢复开启并回读。若恢复未确认，探索退出。遇到掉电、强制杀进程或恢复报错，需现场核实开关。详见[本次设置与日志说明](reports/go2-nav2-avoidance.html)。
+
 ## 探索策略、续建和双雷达
 
 默认 `frontier_greedy` 先找 6 米内的候选，再看全图。系统记录沿途位姿、到达和失败的前沿，给较大的剩余前沿一次近距离复看机会。有前沿但选不出可达观测点时，默认策略会尝试原地补扫，每圈分四个 90° 目标，最多两圈。补扫过程中仍检查障碍和停车回执。选择 `--explore-strategy mrtsp` 后，探索器对选点用的地图副本去噪，按可通行路径和朝向安排访问顺序，必要时减小目标额外留白再回退到贪心选点。

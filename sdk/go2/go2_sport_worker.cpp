@@ -1,4 +1,5 @@
 #include <unitree/robot/channel/channel_factory.hpp>
+#include <unitree/robot/go2/obstacles_avoid/obstacles_avoid_client.hpp>
 #include <unitree/robot/go2/sport/sport_client.hpp>
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -141,10 +143,70 @@ bool stop(SportClient& client) noexcept {
 
 bool status(const char* message);
 
+// Only the supervised Nav2 stream owns this setting. Keep all switch RPCs
+// outside the velocity loop, including recovery after a lost Set response.
+class Nav2Avoidance {
+ public:
+  Nav2Avoidance() {
+    client_.SetTimeout(0.20f);
+    client_.Init();
+  }
+
+  bool prepare() noexcept {
+    try {
+      bool enabled = true;
+      if (!read("before", enabled) && !read("before", enabled)) return false;
+      if (!enabled) return true;
+      // A cancellation can arrive while SwitchGet is in progress.
+      pollfd control{STDIN_FILENO, POLLIN, 0};
+      if (interrupted || poll(&control, 1, 0) != 0) return false;
+      restore_ = true;  // The server can apply the write even if the reply is lost.
+      const auto code = client_.SwitchSet(false);
+      std::fprintf(stderr, "GO2_AVOIDANCE disable code=%d\n", code);
+      if (code != 0) return false;
+      if (read("verify", enabled) && !enabled) return true;
+      // Allow one propagation interval after an acknowledged change.
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      return !interrupted && read("verify", enabled) && !enabled;
+    } catch (...) {
+      std::fprintf(stderr, "GO2_AVOIDANCE preparation exception\n");
+      return false;
+    }
+  }
+
+  bool restore() noexcept {
+    if (!restore_) return true;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      try {
+        const auto code = client_.SwitchSet(true);
+        std::fprintf(stderr, "GO2_AVOIDANCE restore code=%d\n", code);
+        bool enabled = false;
+        if (read("restored", enabled) && enabled) return true;
+      } catch (...) {
+        std::fprintf(stderr, "GO2_AVOIDANCE restore exception\n");
+      }
+      if (!attempt) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return false;
+  }
+
+ private:
+  bool read(const char* stage, bool& enabled) {
+    const auto code = client_.SwitchGet(enabled);
+    std::fprintf(stderr, "GO2_AVOIDANCE %s code=%d enabled=%s\n", stage, code,
+                 code ? "unknown" : (enabled ? "true" : "false"));
+    return code == 0;
+  }
+
+  unitree::robot::go2::ObstaclesAvoidClient client_;
+  bool restore_ = false;
+};
+
 // A timestamp authorizes one Move only. Never repeat the most recent velocity.
-const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves) {
+const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves,
+                  std::optional<Nav2Avoidance>& avoidance) {
   Ns last = 0, watchdog = ready + 2000 * ms, end = std::numeric_limits<Ns>::max();
-  bool classic = false, moving = false;
+  bool classic = false, nav_ready = false, moving = false;
   while (!interrupted) {
     const Ns now = now_ns(), deadline = std::min(watchdog, end);
     if (now >= deadline) return !m.tracking && end <= watchdog ? nullptr : "heartbeat timeout or tracking limit";
@@ -170,11 +232,22 @@ const char* drive(SportClient& client, Motion m, Ns ready, unsigned& moves) {
       watchdog = ready + (m.tracking ? 5000 : 2000) * ms;
       continue;
     }
+    if (data == "NAV2" && avoidance && classic && !nav_ready && !interrupted) {
+      if (!avoidance->prepare() || interrupted) {
+        status("AVOID_FAILED");
+        return "GO2_AVOIDANCE off not confirmed";
+      }
+      ready = now_ns();
+      watchdog = ready + 5000 * ms;
+      if (!status("AVOID_OFF")) return "failed to acknowledge Nav2 setup";
+      nav_ready = true;
+      continue;
+    }
     Ns stamp = 0;
     if (m.tracking) {
       // One local SOCK_SEQPACKET datagram per new controller sample (=Qff).
       static_assert(sizeof(float) == 4);
-      if (!classic || n != 16) return "invalid tracking packet";
+      if (!nav_ready || n != 16) return "invalid tracking packet";
       std::memcpy(&stamp, packet, 8);
       std::memcpy(&m.x, packet + 8, 4);
       std::memcpy(&m.yaw, packet + 12, 4);
@@ -213,23 +286,39 @@ bool status(const char* message) {
 int run(SportClient& client, Motion motion) {
   std::this_thread::sleep_for(std::chrono::seconds(1));
   if (!stop(client)) return 1;
+  std::optional<Nav2Avoidance> avoidance;
+  if (motion.tracking) {
+    try {
+      avoidance.emplace();
+    } catch (...) {
+      std::fprintf(stderr, "GO2_AVOIDANCE client initialization failed\n");
+      status("AVOID_FAILED");
+      status("STOPPED");  // Initial StopMove succeeded, no motion was armed.
+      return 1;
+    }
+  }
   unsigned moves = 0;
   const Ns ready = now_ns();
   const char* problem = nullptr;
   if (interrupted || !status("READY")) problem = "startup interrupted";
   else if (motion.duration || motion.tracking) {
     try {
-      problem = drive(client, motion, ready, moves);
+      problem = drive(client, motion, ready, moves, avoidance);
     } catch (...) {
       problem = "motion exception";
     }
   }
   // Stop before logging, regardless of how the control loop ended.
   const bool stopped = (!motion.duration && !motion.tracking) || stop(client);
+  const bool restored = !avoidance || avoidance->restore();
+  if (!restored) {
+    std::fprintf(stderr, "GO2_AVOIDANCE restoration unconfirmed\n");
+    status("AVOID_RESTORE_FAILED");
+  }
   const bool reported = stopped && status("STOPPED");
   std::fprintf(stderr, "moves=%u\n", moves);
   if (problem) std::fprintf(stderr, "%s\n", problem);
-  return (problem || interrupted || !reported) ? 1 : 0;
+  return (problem || interrupted || !reported || !restored) ? 1 : 0;
 }
 }  // namespace
 

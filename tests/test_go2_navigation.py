@@ -214,6 +214,27 @@ class Bridge(unittest.TestCase):
         proc.terminate.assert_called_once()
         proc.kill.assert_called_once()
 
+    def test_stop_receipt_does_not_hide_avoidance_restore_failure(self):
+        session, proc = Mock(), Mock()
+        proc.poll.return_value = 1
+        proc.communicate.return_value = (b"AVOID_RESTORE_FAILED\nSTOPPED\n", None)
+        session.m.stopped.return_value = True
+        with self.assertRaisesRegex(RuntimeError, "未确认 GO2 板载避障恢复"):
+            TrackingDriver(None, session)._finish_stop(proc)
+
+    def test_old_worker_stop_during_nav2_setup_is_not_lost(self):
+        from scripts.go2.control.session import Session
+        session, proc = Session(Mock(), Mock(), None, None, "test"), Mock()
+        session.tick = Mock()
+        session.m.stopped.return_value = True
+        proc.poll.return_value = 1
+        proc.stdout.readline.return_value = b"STOPPED\n"
+        proc.communicate.return_value = (b"", None)
+        with patch("scripts.go2.control.session.select.select", return_value=([proc.stdout], [], [])):
+            with self.assertRaisesRegex(RuntimeError, "go2_move.sh build"):
+                session.wait_reply(proc, None, b"AVOID_OFF", 1.5)
+        TrackingDriver(None, session)._finish_stop(proc)
+
     def test_planning_pause_requires_fresh_standstill_and_unchanged_writers(self):
         session = Mock()
         session.m.writers.return_value = session.baseline = {1}

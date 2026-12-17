@@ -114,8 +114,12 @@ class TrackingDriver:
                 continue
             except Exception as exc:
                 fault = fault or exc
-        if b"STOPPED" not in out.splitlines() or not s.m.stopped():
+        replies = out.splitlines()
+        sdk_stopped = b"STOPPED" in replies or s.stopped_during_setup is True
+        if not sdk_stopped or not s.m.stopped():
             raise RuntimeError("跟踪缺少 SDK 停车或里程计静止确认") from fault
+        if b"AVOID_RESTORE_FAILED" in replies:
+            raise RuntimeError("已停车，但未确认 GO2 板载避障恢复，请核实开关状态") from fault
         if fault:
             raise fault
 
@@ -139,6 +143,12 @@ class TrackingDriver:
             channel.setblocking(False)
             try:
                 writers = s.prepare(channel, proc, None, s.baseline)
+                # The SDK switch belongs only to this supervised Nav2 leg.
+                # Wait while still parked, before accepting any velocity.
+                channel.send(b"NAV2")
+                s.wait_reply(proc, None, b"AVOID_OFF", 1.5)
+                if not m.stopped() or m.writers() != writers or m.stop_count != 1 or m.move_seen:
+                    raise RuntimeError("设置 GO2 板载避障期间底盘或控制权发生变化")
                 stream = TrackingStream(self.rt, s, channel, writers, self.camera)
                 self.rt.tracking_active = True
                 yield stream
@@ -170,6 +180,7 @@ class TrackingDriver:
                 print("GO2_ODOM_PEAK_STOPPED", stream.feedback_fault, flush=True)
             stream.receipt = dict(start_ns=stream.start_ns, stop_ns=time.time_ns(),
                                   stopped=True, sdk_stop_ack=True, sdk_exit=proc.returncode,
+                                  onboard_avoidance_off_at_start=True,
                                   move_seen=m.move_seen, commands=stream.commands,
                                   coverage_stops=stream.coverage_stops,
                                   peak_command_m_s=stream.peak_v, peak_command_rad_s=stream.peak_w,

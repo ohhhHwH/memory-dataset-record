@@ -59,6 +59,7 @@ class Session:
         self.abort = False
         self.classic = classic
         self.camera = None
+        self.stopped_during_setup = False
 
     def interrupt(self, *_):
         self.abort = True
@@ -132,15 +133,24 @@ class Session:
         while time.monotonic() < deadline:
             self.tick(action)
             if select.select([proc.stdout], [], [], 0)[0]:
-                line = proc.stdout.readline()
-                if not line or line.strip() == b"STOPPED":
+                line = proc.stdout.readline().strip()
+                if line == b"AVOID_FAILED":
+                    raise RuntimeError("GO2 板载避障未确认关闭，未启动本段运动，详见 GO2_AVOIDANCE")
+                if line == b"STOPPED":
+                    # Keep this receipt for the stop audit even on an older
+                    # worker which exits when it sees the new NAV2 command.
+                    self.stopped_during_setup = True
+                    if expected == b"AVOID_OFF":
+                        raise RuntimeError("SDK 未返回板载避障确认，请核实已在 GO2 执行 ./bin/go2_move.sh build")
+                if not line or line == b"STOPPED":
                     raise RuntimeError(f"SDK 未返回 {expected.decode()}")
-                if line.strip() == expected:
+                if line == expected:
                     return
         raise RuntimeError(f"等待 SDK {expected.decode()} 超时")
 
     def prepare(self, channel, proc, action, baseline):
         m = self.m
+        self.stopped_during_setup = False
         self.wait_reply(proc, action, b"READY", 4)
         # Verify SDK discovery, a successful initial StopMove, and a quiet body.
         deadline = time.monotonic() + .35

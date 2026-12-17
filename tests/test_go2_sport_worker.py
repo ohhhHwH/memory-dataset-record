@@ -60,6 +60,32 @@ struct SportClient {
 }
 """
 
+AVOIDANCE = r"""
+#pragma once
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+namespace unitree::robot::go2 {
+struct ObstaclesAvoidClient {
+    const std::string fault = std::getenv("TEST_FAULT");
+    bool enabled = fault != "already_off";
+    void SetTimeout(float) {}
+    void Init() {}
+    int SwitchGet(bool& value) {
+        value = enabled;
+        return fault == "avoid_read_error" ? -1 : 0;
+    }
+    int SwitchSet(bool value) {
+        std::fprintf(stderr, "SWITCH %d\n", value);
+        if (value && fault == "restore_error") return -1;
+        if (fault != "stuck_on") enabled = value;
+        // The server may have applied the change before losing the reply.
+        return !value && fault == "lost_reply" ? -1 : 0;
+    }
+};
+}
+"""
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux abstract sockets and prctl required")
 class SportWorker(unittest.TestCase):
@@ -68,7 +94,8 @@ class SportWorker(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         root = Path(temp.name)
-        for name, text in (("channel/channel_factory.hpp", CHANNEL), ("go2/sport/sport_client.hpp", SPORT)):
+        for name, text in (("channel/channel_factory.hpp", CHANNEL), ("go2/sport/sport_client.hpp", SPORT),
+                           ("go2/obstacles_avoid/obstacles_avoid_client.hpp", AVOIDANCE)):
             header = root / "unitree/robot" / name
             header.parent.mkdir(parents=True)
             header.write_text(text)
@@ -107,6 +134,18 @@ class SportWorker(unittest.TestCase):
         self.assertEqual(self.read(proc.stdout), b"READY")
         self.assertEqual(self.read(proc.stderr), b"INIT")
         self.assertEqual(self.read(proc.stderr), b"STOP")
+
+    def nav2_ready(self, proc, channel, *, already_off=False):
+        channel.send(b"CLASSIC")
+        self.assertEqual(self.read(proc.stderr), b"CLASSIC 1")
+        self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
+        channel.send(b"NAV2")
+        self.assertEqual(self.read(proc.stdout), b"AVOID_OFF")
+        self.assertIn(b"enabled=false" if already_off else b"enabled=true", self.read(proc.stderr))
+        if not already_off:
+            self.assertEqual(self.read(proc.stderr), b"SWITCH 0")
+            self.assertIn(b"disable code=0", self.read(proc.stderr))
+            self.assertIn(b"verify code=0 enabled=false", self.read(proc.stderr))
 
     def pulse(self, proc, control):
         stamp = str(time.monotonic_ns()).encode()
@@ -175,20 +214,49 @@ class SportWorker(unittest.TestCase):
     def test_tracking_veto_before_first_move_still_confirms_stop(self):
         with self.worker("track", 0, 30) as (proc, channel, _):
             self.ready(proc)
-            channel.send(b"CLASSIC")
-            self.assertEqual(self.read(proc.stderr), b"CLASSIC 1")
-            self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
+            self.nav2_ready(proc, channel)
             channel.send(b"STOP")
-            self.assertIn(b"moves=0", self.finish(proc, ok=True))
+            err = self.finish(proc, ok=True)
+            self.assertIn(b"moves=0", err)
+            self.assertIn(b"STOP\nSWITCH 1\n", err)
+            self.assertIn(b"restored code=0 enabled=true", err)
+
+    def test_tracking_preserves_off_and_reports_restore_failure(self):
+        for fault in ("already_off", "restore_error"):
+            with self.subTest(fault=fault), self.worker("track", 0, 0, fault=fault) as (proc, channel, _):
+                self.ready(proc)
+                self.nav2_ready(proc, channel, already_off=fault == "already_off")
+                channel.send(b"STOP")
+                if fault == "restore_error":
+                    self.assertEqual(self.read(proc.stdout), b"AVOID_RESTORE_FAILED")
+                err = self.finish(proc, ok=fault == "already_off")
+                if fault == "already_off":
+                    self.assertNotIn(b"SWITCH", err)
+
+    def test_unverified_switch_prevents_move_and_recovers_uncertain_writes(self):
+        for fault in ("avoid_read_error", "lost_reply", "stuck_on", "no_nav2"):
+            with self.subTest(fault=fault), self.worker("track", 0, 0, fault=fault) as (proc, channel, _):
+                self.ready(proc)
+                channel.send(b"CLASSIC")
+                self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
+                if fault == "no_nav2":
+                    channel.send(struct.pack("=Qff", time.monotonic_ns(), .1, 0.))
+                else:
+                    channel.send(b"NAV2")
+                    self.assertEqual(self.read(proc.stdout), b"AVOID_FAILED")
+                err = self.finish(proc, ok=False)
+                if fault in ("avoid_read_error", "no_nav2"):
+                    self.assertNotIn(b"SWITCH", err)
+                else:
+                    self.assertIn(b"STOP\nSWITCH 1\n", err)
+                    self.assertIn(b"restored code=0 enabled=true", err)
 
     def test_tracking_accepts_new_bounded_commands_and_stops_on_loss(self):
         for fault in ("none", "drop", "repeat", "before_classic", "reverse", "nan", "limit", "yaw_limit"):
             with self.subTest(fault=fault), self.worker("track", 0, 0) as (proc, channel, _):
                 self.ready(proc)
                 if fault != "before_classic":
-                    channel.send(b"CLASSIC")
-                    self.assertEqual(self.read(proc.stderr), b"CLASSIC 1")
-                    self.assertEqual(self.read(proc.stdout), b"CLASSIC_OK")
+                    self.nav2_ready(proc, channel)
                 v = {"reverse": -.1, "nan": float("nan"), "limit": .251}.get(fault, .1)
                 packet = struct.pack("=Qff", time.monotonic_ns(), v, .401 if fault == "yaw_limit" else .2)
                 channel.send(packet)
@@ -204,7 +272,9 @@ class SportWorker(unittest.TestCase):
                         channel.send(struct.pack("=Qff", time.monotonic_ns(), 0., -.22))
                         self.assertEqual(self.read(proc.stderr), b"MOVE 0 0 -0.22")
                         channel.send(b"STOP")
-                self.finish(proc, ok=fault == "none")
+                err = self.finish(proc, ok=fault == "none")
+                if fault != "before_classic":
+                    self.assertIn(b"STOP\nSWITCH 1\n", err)
 
     def test_reject_before_sdk_init(self):
         for options in [dict(owner="missing"), dict(owner="wrong"), dict(socket_type=socket.SOCK_STREAM),
