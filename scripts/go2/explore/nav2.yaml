@@ -2,7 +2,7 @@
 __NS__:
   planner_server:
     ros__parameters:
-      planner_plugins: [GridBased]
+      planner_plugins: [GridBased, GridFallback]
       expected_planner_frequency: 2.0
       GridBased:
         plugin: nav2_navfn_planner/NavfnPlanner
@@ -11,6 +11,14 @@ __NS__:
         # Like Robonix, route across gaps in the static scan. The velocity
         # supervisor still checks newly swept ground and current raw returns.
         allow_unknown: true
+      # NavFn can find a legal potential but fail to trace the path. Search
+      # the same costmap with a different algorithm before clearing anything.
+      GridFallback:
+        plugin: nav2_smac_planner/SmacPlanner2D
+        tolerance: 0.05
+        allow_unknown: true
+        cost_travel_multiplier: 2.0
+        max_planning_time: 1.0
 
   controller_server:
     ros__parameters:

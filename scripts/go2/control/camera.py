@@ -3,11 +3,11 @@ from collections import deque
 import os
 from pathlib import Path
 import socket
-import struct
 from tempfile import TemporaryDirectory
 import time
 
 from .state import timestamp
+from ..camera_stream import packets
 
 TOPIC = "/camera/color/image_raw"
 
@@ -17,6 +17,7 @@ class FrontCamera:
         import cv2
         cv2.setNumThreads(1)
         self.output = output
+        self.topic = TOPIC
         self.frames = deque(maxlen=96)
         self.last_stamp = 0
         self.source = None
@@ -56,37 +57,41 @@ class FrontCamera:
         if not block:
             raise RuntimeError("前摄连接关闭")
         self.buffer.extend(block)
-        # go2_sensors/camera_ipc_protocol.hpp v2, little-endian, 104-byte header.
-        while len(self.buffer) >= 104:
-            magic, version, size, stamp, length, flags, w, h = struct.unpack_from(
-                "<4sHH16xQIIHH", self.buffer)
-            if (magic != b"G2C2" or version != 2 or size != 104 or length > 4*1024*1024
-                    or flags not in (0, 1) or bool(flags) == bool(length)):
-                raise RuntimeError("前摄 IPC 协议异常")
-            if len(self.buffer) < size+length:
-                return
-            jpeg = self.buffer[size:size+length]
-            del self.buffer[:size+length]
-            if flags or stamp <= self.last_stamp:
-                continue
-            import cv2
-            import numpy as np
-            gray = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_4)
-            if gray is None or abs(gray.shape[1]*4-w) > 3 or abs(gray.shape[0]*4-h) > 3:
-                raise RuntimeError("前摄 JPEG 解码失败")
-            self.source = [w, h, "jpeg"]
-            self.last_stamp = stamp
-            self.frames.append((stamp, gray))
+        for _, stamp, w, h, jpeg in packets(self.buffer):
+            if stamp > self.last_stamp:
+                self._jpeg(jpeg, stamp, stamp, (w, h))
 
-    def start(self, stack, node, spin, deploy, interface, *, recording=False):
+    def receive_compressed(self, msg):
+        stamp = timestamp(msg.header.stamp)
+        age = time.time_ns() - stamp
+        if stamp <= self.last_stamp or not 0 <= age < 1_000_000_000:
+            return
+        if "jpeg" not in msg.format or not msg.data:
+            raise RuntimeError("不支持的前摄压缩格式")
+        # The private bridge timestamps at acquisition. DDS queueing must
+        # never make an old frame appear current to the motion supervisor.
+        self._jpeg(msg.data, stamp, time.monotonic_ns()-age)
+
+    def _jpeg(self, jpeg, stamp, observed, size=None):
+        import cv2
+        import numpy as np
+        gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_4)
+        if gray is None or (size and gray.shape != ((size[1]+3)//4, (size[0]+3)//4)):
+            raise RuntimeError("前摄 JPEG 解码失败")
+        self.source = [*size, "jpeg"] if size else [gray.shape[1], gray.shape[0], "jpeg_preview"]
+        self.last_stamp = stamp
+        self.frames.append((observed, gray))
+
+    def start(self, stack, node, spin, deploy, interface, *, recording=False, compressed_topic=None):
         from rclpy.qos import ReliabilityPolicy, QoSProfile
-        from sensor_msgs.msg import Image
+        from sensor_msgs.msg import CompressedImage, Image
         from ..sensors import start_camera_daemon
+        self.topic = compressed_topic or TOPIC
         recording = recording or bool(os.environ.get("GO2_RECORDER_PID"))
         deadline = time.monotonic() + (5. if recording else 1.6)
-        while time.monotonic() < deadline and not node.count_publishers(TOPIC):
+        while time.monotonic() < deadline and not node.count_publishers(self.topic):
             spin()
-        if not node.count_publishers(TOPIC):
+        if not node.count_publishers(self.topic):
             if recording:
                 raise RuntimeError("未发现录制器的前摄话题，停止本次运动")
             scratch = Path(stack.enter_context(TemporaryDirectory(prefix="go2-view-")))
@@ -99,12 +104,15 @@ class FrontCamera:
             self.peer.setblocking(False)
         else:
             qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-            node.create_subscription(Image, TOPIC, self.receive, qos)
+            if compressed_topic:
+                node.create_subscription(CompressedImage, self.topic, self.receive_compressed, qos)
+            else:
+                node.create_subscription(Image, self.topic, self.receive, qos)
         deadline = time.monotonic() + 10
         while len(self.frames) < 4 and time.monotonic() < deadline:
             spin()
             self.poll()
-        if len(self.frames) < 4 or node.count_publishers(TOPIC) != int(self.peer is None):
+        if len(self.frames) < 4 or node.count_publishers(self.topic) != int(self.peer is None):
             raise RuntimeError("要求唯一的 GO2 前摄发布者和连续画面")
         self.fresh()
 
@@ -114,7 +122,7 @@ class FrontCamera:
 
     def summary(self):
         frames = list(self.frames)
-        return dict(topic=TOPIC if self.peer is None else "camera_ipc", source=self.source, frames=len(frames),
+        return dict(topic=self.topic if self.peer is None else "camera_ipc", source=self.source, frames=len(frames),
                     fps=round((len(frames)-1)*1e9 / max(1, frames[-1][0]-frames[0][0]), 2))
 
     def observe(self, start_ns, end_ns, action):

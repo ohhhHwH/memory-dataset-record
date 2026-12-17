@@ -1,5 +1,6 @@
 """Private Humble Nav2 stack. Only a confirmed, active goal can feed the SDK."""
 from contextlib import contextmanager, ExitStack
+import json
 import math
 from pathlib import Path
 import signal
@@ -37,7 +38,7 @@ def check_install():
             program = Path(get_package_prefix(package)) / "lib" / package / name
             if not program.is_file():
                 raise FileNotFoundError(program)
-        for package in ("nav2_behavior_tree", "nav2_costmap_2d", "nav2_navfn_planner",
+        for package in ("nav2_behavior_tree", "nav2_costmap_2d", "nav2_navfn_planner", "nav2_smac_planner",
                         "nav2_regulated_pure_pursuit_controller"):
             get_package_prefix(package)
     except (ImportError, LookupError, OSError) as exc:
@@ -113,6 +114,7 @@ def _stop(processes):
 
 @contextmanager
 def launch_nav2(runtime):
+    import yaml
     from ament_index_python.packages import get_package_prefix
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import OccupancyGrid
@@ -144,6 +146,8 @@ def launch_nav2(runtime):
         client = ActionClient(node, NavigateToPose, ns + "/navigate_to_pose")
         stack.callback(client.destroy)
         nav = Navigator(runtime, client, processes, topic)
+        follower = yaml.safe_load(params.read_text())[ns]["controller_server"]["ros__parameters"]["FollowPath"]
+        nav.alignment = follower["lookahead_dist"], follower["rotate_to_heading_min_angle"]
         nav.planner = ActionClient(node, ComputePathToPose, ns + "/compute_path_to_pose")
         stack.callback(nav.planner.destroy)
         sub = node.create_subscription(Twist, topic, nav.receive, 1)
@@ -171,21 +175,33 @@ class Navigator:
         self.enabled = False
         self.costmap = None
         self.planner = None
+        self.trace = []
+        self.alignment = None
+        self.path = []
         self.max_speed = getattr(getattr(runtime, "args", None), "max_speed", TRACK_MAX_V)
 
     def path_length(self, goal):
-        """Probe the same NavFn planner without arming SDK2 or publishing Twist.
-
-        An aborted plan defers this candidate for this selection only. If
-        discovery is incomplete, let NavigateToPose plan the goal as usual.
-        """
+        """Use the same planner order as the replanning tree, without arming SDK2."""
+        self.path = []
         if self.planner is None or not self.planner.server_is_ready():
             return None
+        length = self._probe(goal, "GridBased")
+        # A timeout or cancellation is not a path rejection. Do not overlap
+        # outstanding action requests or label an untested goal unreachable.
+        if length == math.inf:
+            return self._probe(goal, "GridFallback")
+        return length
+
+    def turn_blocked(self, grid, pose):
+        from .planner import turn_touches_obstacle
+        return bool(self.path and self.alignment and turn_touches_obstacle(grid, pose, self.path, *self.alignment))
+
+    def _probe(self, goal, planner_id):
         from action_msgs.msg import GoalStatus
         from nav2_msgs.action import ComputePathToPose
 
         req = ComputePathToPose.Goal()
-        req.planner_id = "GridBased"
+        req.planner_id = planner_id
         req.goal.header.frame_id = "map"
         req.goal.header.stamp = self.rt.node.get_clock().now().to_msg()
         p, q = req.goal.pose.position, req.goal.pose.orientation
@@ -208,6 +224,7 @@ class Navigator:
             return None
         poses = response.result.path.poses
         points = [(v.pose.position.x, v.pose.position.y) for v in poses]
+        self.path = points
         return sum(math.dist(a, b) for a, b in zip(points, points[1:])) if points else math.inf
 
     def receive_costmap(self, grid):
@@ -244,7 +261,8 @@ class Navigator:
 
     def receive(self, msg):
         if self.enabled:
-            self.pending = (time.monotonic(), velocity(msg, self.max_speed))
+            self.pending = (time.monotonic(), velocity(msg, self.max_speed),
+                            (msg.linear.x, msg.angular.z))
 
     def tick(self):
         self.rt.tick()
@@ -288,7 +306,7 @@ class Navigator:
                     if now-last > 3.:
                         return "timeout", "Nav2 恢复后未重新下发速度"
                 if self.pending:
-                    stamp, command = self.pending
+                    stamp, command, raw = self.pending
                     self.pending = None
                     dt = .05 if last is None else stamp-last
                     last = stamp
@@ -296,18 +314,28 @@ class Navigator:
                     # Keep the last real sample's timestamp for the recovery
                     # deadline. A coverage timeout here also ends just this leg.
                     stamp, command, dt = now, (0., 0.), 0.
+                    raw = None
                 else:
                     continue
                 if now-stamp > .1 or self.publisher_id() != self.publisher:
                     raise RuntimeError("过期或非独占的 Nav2 指令")
+                requested = ramp(command, previous, dt)
+                # In-memory until the worker has stopped. These are [m/s, rad/s]
+                # pairs. A worker packet is not an acknowledgement from the robot.
+                entry = dict(timestamp_ns=time.time_ns(), nav2=raw, limited=command,
+                             ramped=requested, worker=None)
+                self.trace.append(entry)
                 try:
-                    v, w = ramp(command, previous, dt)
-                    v, w = stream.send(v, w) or (v, w)
-                    previous = v, w
+                    previous = stream.send(*requested) or requested
+                    entry["worker"] = previous
                 except Obstructed as exc:
+                    entry["error"] = str(exc)
                     if getattr(self.rt.slam, "_correction_fault", None):
                         return "relocalized", str(exc)
                     return "blocked", str(exc)
+                except RuntimeError as exc:
+                    entry["error"] = str(exc)
+                    raise
                 last_packet = stamp
             status = result.result().status
             if status == GoalStatus.STATUS_SUCCEEDED:
@@ -320,6 +348,20 @@ class Navigator:
             self.pending = None
 
     def navigate(self, goal, driver, timeout):
+        self.trace.clear()
+        try:
+            return self._navigate(goal, driver, timeout)
+        finally:
+            folder = getattr(self.rt, "session", None)
+            if self.trace and isinstance(folder, Path):
+                try:
+                    with (folder / "navigation_commands.jsonl").open("a", encoding="utf-8") as out:
+                        for sample in self.trace:
+                            print(json.dumps(dict(goal=goal, **sample), ensure_ascii=False), file=out)
+                except OSError as exc:
+                    print("GO2_NAV_TRACE_ERROR", exc, flush=True)
+
+    def _navigate(self, goal, driver, timeout):
         """Arm the supervised stream first. Stop locally before waiting for cancellation."""
         from action_msgs.msg import GoalStatus
         from nav2_msgs.action import NavigateToPose

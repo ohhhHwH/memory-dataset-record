@@ -22,7 +22,7 @@ from scripts.go2.explore.slam import BEAMS, Slam, cover, _deskew
 
 if find_spec("numpy"):
     import numpy as np
-    from scripts.go2.explore.planner import sweep_clear
+    from scripts.go2.explore.planner import sweep_clear, turn_touches_obstacle
     from scripts.go2.explore.search import Search, XY_GOAL_TOLERANCE_M
     from scripts.go2.explore.vendor.frontier import GridView
 
@@ -67,6 +67,7 @@ class Policy(unittest.TestCase):
         nav.tick.side_effect = lambda: time.sleep(.001)
         nav.fresh_costmap.return_value = None
         nav.path_length.side_effect = [math.inf, 4.1]
+        nav.turn_blocked.return_value = False
         with ThreadPoolExecutor(max_workers=1) as pool:
             chosen, _ = _plan(rt, nav, pool)
         self.assertEqual(chosen["selection_strategy"], "mrtsp")
@@ -76,6 +77,33 @@ class Policy(unittest.TestCase):
         self.assertEqual(search.failed + search.reached + search.close_visits, [])
         self.assertEqual(search.choose(self.map, self.pose), first)
         nav.navigate.assert_not_called()
+
+    def test_alignment_uses_swept_corner_and_initial_path_heading(self):
+        self.data[70, 40] = 100
+        turn = [(0., -.47), (2., 0.)]
+        straight = [(.47, 0.), (0., -2.)]
+        self.assertTrue(turn_touches_obstacle(grid(self.data), self.pose, turn, .45, .24))
+        self.assertFalse(turn_touches_obstacle(grid(self.data), self.pose, straight, .45, .24))
+        self.data[70, 40] = -1
+        self.assertFalse(turn_touches_obstacle(grid(self.data), self.pose, turn, .45, .24))
+
+    def test_tight_turn_prefers_an_alternative_but_keeps_the_only_route(self):
+        self.data[:, :12] = -1
+        for alternative in (math.inf, 4.1):
+            search = Search()
+            rt = NS(search=search, slam=NS(grid=grid(self.data), pose=self.pose))
+            first = search.choose(self.map, self.pose)
+            nav = Mock()
+            nav.tick.side_effect = lambda: time.sleep(.001)
+            nav.fresh_costmap.return_value = None
+            nav.path_length.side_effect = lambda goal: 3. if goal[:2] == first["goal"] else alternative
+            nav.turn_blocked.side_effect = [True, False]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                chosen, _ = _plan(rt, nav, pool)
+            self.assertEqual(chosen["goal"] == first["goal"], math.isinf(alternative))
+            self.assertEqual(chosen["deferred_turns"], int(math.isfinite(alternative)))
+            self.assertFalse(search.failed or search.reached)
+            nav.navigate.assert_not_called()
 
     def test_probe_alone_cannot_block_the_only_frontier(self):
         search = Search()

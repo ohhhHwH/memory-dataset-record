@@ -195,6 +195,7 @@ class Runtime:
         if start.get("start") != self.args.session or not Path(start["path"]).is_dir():
             raise RuntimeError("缺少匹配的录制启动消息")
         self.session = Path(start["path"])
+        self.compressed_topic = start.get("compressed_topic")
         if start.get("mid360"):
             from .fusion import Mid360
             mid = self.slam.mid360 = Mid360(start["mid360"])
@@ -235,6 +236,7 @@ def main():
     parser.add_argument("--initial-pose", nargs=3, type=float)
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--steps", type=int, required=True)
+    parser.add_argument("--initial-sweep", action="store_true")
     parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
     parser.add_argument("--max-speed", type=float, default=TRACK_MAX_V)
     parser.add_argument("--timeout", type=int, required=True)

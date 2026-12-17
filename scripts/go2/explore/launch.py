@@ -82,6 +82,8 @@ def add_options(parser):
     mode = group.add_mutually_exclusive_group()
     mode.add_argument("--explore-steps", type=int, help="最多执行几段短动作，默认 0，仅观察")
     mode.add_argument("--explore-all", action="store_true", help="用 Nav2 跟踪前沿目标并录制导出。未加 --confirm-clear 时只做起点规划")
+    group.add_argument("--initial-sweep", action="store_true",
+                       help="移动探索开场先用 Nav2 分四段原地环扫，再按新地图选择前沿")
     group.add_argument("--validate-dataset", action="store_true", help="全程探索导出后另行校验数据集，默认跳过")
     group.add_argument("--explore-strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy",
                        help="全程选点策略，默认使用 Robonix 贪心前沿")
@@ -92,6 +94,8 @@ def add_options(parser):
 
 
 def check_options(args):
+    if getattr(args, "initial_sweep", False) and not (args.explore_all and args.confirm_clear):
+        raise ValueError("--initial-sweep 需要 --explore-all 和 --confirm-clear")
     if getattr(args, "explore_max_speed", None) is not None and (
             not args.explore_all or not 0 < args.explore_max_speed <= TRACK_MAX_V):
         raise ValueError("--explore-max-speed 需要 --explore-all 和 (0, 0.25] m/s 内的速度")
@@ -152,7 +156,10 @@ class Mapping:
                         "--timeout", str(args.explore_timeout), "--observe", str(args.observe_seconds)]
         if args.confirm_clear:
             self.command.append("--confirm-clear")
+        if getattr(args, "initial_sweep", False):
+            self.command.append("--initial-sweep")
         self.source = None
+        self.compressed_topic = None
         self.mid360 = getattr(args, "mid360_transform", None)
         self.mid360_channel = self.mid360_topic = None
         if getattr(args, "resume_map", None):
@@ -176,6 +183,7 @@ class Mapping:
         if self.process.poll() is not None or not session.is_dir():
             raise RuntimeError("开窗前建图进程或 rosbag 已退出")
         self.process.stdin.write(json.dumps(dict(start=self.session_id, path=str(session),
+                                                 compressed_topic=self.compressed_topic,
                                                  mid360=self.mid360, topic=self.mid360_topic)) + "\n")
         self.process.stdin.flush()
         return self.process

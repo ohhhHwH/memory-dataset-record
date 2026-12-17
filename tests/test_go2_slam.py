@@ -20,6 +20,15 @@ from scripts.go2.control.guard import Pose
 
 class SlamUnit(unittest.TestCase):
     @unittest.skipUnless(find_spec("numpy"), "NumPy required")
+    def test_near_beam_keeps_a_close_external_hit_above_the_body(self):
+        import numpy as np
+        from scripts.go2.explore.slam import _beams, MIN_RANGE
+
+        self.assertEqual(MIN_RANGE, .10)
+        ranges = _beams(np.array([.09, .15, 1.8]), np.zeros(3), minimum=1)
+        self.assertAlmostEqual(ranges[BEAMS//2], .15, places=5)
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy required")
     def test_support_index_matches_all_pairs_across_grid_edges(self):
         import numpy as np
         from scripts.go2.explore.slam import MAP_RESOLUTION, _supported

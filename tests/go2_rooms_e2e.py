@@ -136,15 +136,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
     parser.add_argument("--narrow", action="store_true")
+    parser.add_argument("--initial-sweep", action="store_true")
     args = parser.parse_args()
     rclpy.init(args=[])
     room = Rooms(args.strategy, args.narrow)
+    room.args.initial_sweep = args.initial_sweep
     try:
         with launch_nav2(room) as nav:
             assert not room.node.count_publishers("/cmd_vel")
             navigate_frontiers(room, nav, room)
             end = room.events[-1][1]
             assert end["status"] == "PASS" and end["goals_reached"] >= 2 and room.x > 3.22
+            if args.initial_sweep:
+                plans = [v for e, v in room.events if e == "frontier_plan"]
+                assert [v["quarter"] for v in plans if v.get("initial_sweep")] == [1, 2, 3, 4]
+                assert plans[4]["reason"] == "frontier"
             if args.strategy == "mrtsp":
                 assert any(v.get("close") for _, v in room.events)
             assert any(e == "frontier_plan" and v["costmap_used"] for e, v in room.events)

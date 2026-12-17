@@ -52,6 +52,17 @@ def _route(address: str, interface: str | None = None) -> dict:
     return routes[0]
 
 
+def _dds_uri(interface, *, unicast=False):
+    multicast = "<AllowMulticast>spdp</AllowMulticast>" if unicast else ""
+    # Without multicast, each process uses one discovery index. On loopback
+    # the private bridge + recorder + SLAM + Nav2 exceed Humble's default.
+    discovery = ("<Discovery><MaxAutoParticipantIndex>32</MaxAutoParticipantIndex></Discovery>"
+                 if interface == "lo" else "")
+    return ("<CycloneDDS><Domain><General><Interfaces>"
+            f"<NetworkInterface name={quoteattr(interface)}/>"
+            f"</Interfaces>{multicast}</General>{discovery}</Domain></CycloneDDS>")
+
+
 def _configure_ros(args, settings: dict) -> tuple[str, int]:
     interface = args.interface or os.environ.get("GO2_NETWORK_INTERFACE") or settings.get("GO2_NETWORK_INTERFACE")
     if not interface:
@@ -69,11 +80,7 @@ def _configure_ros(args, settings: dict) -> tuple[str, int]:
         RMW_IMPLEMENTATION="rmw_cyclonedds_cpp",
         ROS_DOMAIN_ID=str(domain),
         ROS_LOCALHOST_ONLY="0",
-        CYCLONEDDS_URI=(
-            "<CycloneDDS><Domain><General><Interfaces>"
-            f"<NetworkInterface name={quoteattr(interface)}/>"
-            "</Interfaces></General></Domain></CycloneDDS>"
-        ),
+        CYCLONEDDS_URI=_dds_uri(interface),
     )
     return interface, domain
 
@@ -118,12 +125,23 @@ def _start_camera(stack: ExitStack, deploy: Path, scratch: Path, interface: str,
     stack.callback(_stop, bridge_process)
 
 
+def _start_mapping_camera(stack, deploy, scratch, interface, domain, namespace):
+    path = start_camera_daemon(stack, deploy, scratch, interface, domain, 5)
+    # Only this bridge uses unicast data. Leave SDK discovery and lidar alone.
+    process = subprocess.Popen(
+        [sys.executable, "-m", "scripts.go2.camera_stream", str(path), namespace],
+        cwd=Path(__file__).resolve().parents[2],
+        env=dict(os.environ, CYCLONEDDS_URI=_dds_uri(interface, unicast=True)),
+        stdin=subprocess.DEVNULL, start_new_session=True,
+    )
+    stack.callback(_stop, process)
+
+
 def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: str, domain: int):
     import rclpy
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from rclpy.signals import SignalHandlerOptions
     from rosidl_runtime_py.utilities import get_message
-    from sensor_msgs.msg import Image
 
     prefix = "/camera" if args.camera == "front" else "/go2/d435i"
     rgb = f"{prefix}/color/image_raw"
@@ -167,13 +185,32 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
         rclpy.spin_once(node, timeout_sec=0.2)
     if args.camera == "front" and node.count_publishers(rgb) == 0:
         print("启动本次录制专用的只读前视相机桥", flush=True)
-        _start_camera(stack, deploy, scratch, interface, domain)
+        if mapping and (args.explore_all or not args.explore_steps):
+            prefix = ns + "/front"
+            rgb = mapping.compressed_topic = prefix + "/image_raw/compressed"
+            candidates["rgb"] = ((rgb,), "sensor_msgs/msg/CompressedImage")
+            candidates["rgb_info"] = ((prefix + "/camera_info",), CAMERA_INFO)
+            _start_mapping_camera(stack, deploy, scratch, interface, domain, prefix)
+        else:
+            _start_camera(stack, deploy, scratch, interface, domain)
 
     frames = []
-    subscription = node.create_subscription(
-        Image, rgb, lambda msg: frames.append((msg.width, msg.height)) if msg.width and msg.height and msg.data else None,
-        qos_profile_sensor_data,
-    )
+
+    def first_frame(msg):
+        if not msg.data:
+            return
+        if candidates["rgb"][1] == IMAGE:
+            if msg.width and msg.height:
+                frames.append((msg.width, msg.height))
+        else:
+            import cv2
+            import numpy as np
+            frame = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
+            if frame is not None:
+                frames.append((frame.shape[1], frame.shape[0]))
+
+    subscription = node.create_subscription(get_message(candidates["rgb"][1]), rgb, first_frame,
+                                            qos_profile_sensor_data)
     try:
         deadline = time.monotonic() + 12
         while not frames and time.monotonic() < deadline:
@@ -306,6 +343,9 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
             raise RuntimeError("当前定位地图 ID 或代次与路线文件不匹配")
         args.map_ref["observed"] = {"map_id": lifecycle.map_id, "mode": lifecycle.mode,
                                     "generation": lifecycle.generation}
+    if mapping and args.explore_all and args.confirm_clear:
+        # The Nav2 servers only start after the bag opens. Keep these optional.
+        topics.update(nav_velocity=ns + "/tracking_velocity", nav_plan=ns + "/plan")
     return node, topics, required, frames[0]
 
 

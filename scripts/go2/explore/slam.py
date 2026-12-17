@@ -19,9 +19,9 @@ from ..control.self_filter import LIDAR_X, LegFilter, SelfFilter, body_mask
 
 BEAMS = 720
 SYNC_QUEUE = 20
-# Keep returns just outside the 22 cm body half-width. A larger minimum
-# could let a distant return hide the nearer side obstacle in the same beam.
-MIN_RANGE, MAX_RANGE = .22, 12.
+# Minimum range for a projected laser beam in base_link, independent of
+# body classification, physical footprint and stopping distance.
+MIN_RANGE, MAX_RANGE = .10, 12.
 MAP_RESOLUTION = .05
 # Sparse distant walls take longer to revisit than the short scan merge window.
 SUPPORT_NS = 3_000_000_000

@@ -31,6 +31,8 @@ def _plan(runtime, nav, pool):
         snapshot = SimpleNamespace(grid=runtime.slam.grid, pose=runtime.slam.pose)
         costmap = nav.fresh_costmap()
         deferred = set()
+        fallback = None
+        tight_turns = 0
         while revision == getattr(runtime, "map_recoveries", 0):
             request = pool.submit(decision, snapshot, search.reached, navigation=True, failed=search.failed,
                                   search=search, costmap=costmap, deferred=deferred)
@@ -42,20 +44,26 @@ def _plan(runtime, nav, pool):
             if not deferred:
                 original = choice
             # A failed probe never marks a goal visited or ends the mission.
-            # If NavFn has no alternative, keep normal NavigateToPose recovery.
+            # If no alternative has a path, keep normal NavigateToPose recovery.
             if choice["reason"] != "frontier" or not choice["action"]:
-                return original, snapshot.pose
+                return fallback or original, snapshot.pose
             point = tuple(choice["frontier"])
             if point in deferred:
-                return original, snapshot.pose
+                return fallback or original, snapshot.pose
             length = nav.path_length([*choice["goal"], choice["goal_yaw"]])
             if revision != getattr(runtime, "map_recoveries", 0):
                 break
-            if length != math.inf:
-                if length is not None:
-                    choice["path_m"] = length
-                choice["deferred_paths"] = len(deferred)
-                return choice, snapshot.pose
+            if length is None:
+                return fallback or choice, snapshot.pose
+            if math.isfinite(length):
+                choice.update(path_m=length, deferred_paths=len(deferred), deferred_turns=tight_turns)
+                if not nav.turn_blocked(snapshot.grid, snapshot.pose):
+                    return choice, snapshot.pose
+                # Try another frontier before committing to a pivot that
+                # would sweep an occupied cell. Retain the first route if
+                # none is better. Live Nav2 still owns the final decision.
+                tight_turns += 1
+                fallback = fallback or choice
             deferred.add(point)
 
 
@@ -77,6 +85,15 @@ class LocalNavigation:
         if choice["reason"] in ("no_frontiers", "unsafe_start", "no_free_space"):
             self.rt.refresh()
             choice, pose = _plan(self.rt, self.nav, self.pool)
+        if (self.attempts == 0 and getattr(self.rt.args, "initial_sweep", False)
+                and choice["reason"] not in ("unsafe_start", "no_free_space")):
+            # Let the upstream loop review the pose and execute its normal
+            # four quarter turns. Discard any pre-sweep frontier. On a failed
+            # quarter, the next plan must use the latest pose and map.
+            choice = dict(action="navigate", reason="sweep", initial_sweep=True,
+                          goal=list(pose[:2]), goal_yaw=pose[2]+math.pi/2,
+                          costmap_used=choice.get("costmap_used", False),
+                          area_m2=choice["area_m2"], frontiers=choice["frontiers"])
         return choice, pose
 
     def review_motion(self, pose):

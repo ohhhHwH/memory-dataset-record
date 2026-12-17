@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-从 rosbag2 中提取 /camera/color/image_raw 话题数据，保存为 PNG 文件。
+从 rosbag2 中提取原始图像或压缩图像，保存为 PNG 文件。
 
 每帧的图像索引和时间戳记录在 images_index.csv 中。
 
@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 from rosbag2_py import SequentialReader, StorageOptions, ConverterOptions
 from rclpy.serialization import deserialize_message
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CompressedImage, Image
 
 if __package__:
     from .session_metadata import GO2_PLATFORM, capture_contains, load_session_metadata, session_topic, stamp_ns
@@ -71,6 +71,8 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
     reader.open(storage_opts, converter_opts)
     metadata = load_session_metadata(bag_dir)
     rgb_topic = session_topic(metadata, "rgb", "/camera/color/image_raw")
+    compressed = any(t.name == rgb_topic and t.type == "sensor_msgs/msg/CompressedImage"
+                     for t in reader.get_all_topics_and_types())
     is_go2 = metadata.get("platform") == GO2_PLATFORM
     camera_pose = [""] * 7 if is_go2 else [0.0] * 6 + [1.0]
     fields = ["frame_id", "ts", "file_path", "cam_x", "cam_y", "cam_z", "cam_qx", "cam_qy", "cam_qz", "cam_qw"]
@@ -92,22 +94,23 @@ def extract_images(bag_dir: str, output_dir: str) -> int:
             if topic_name != rgb_topic or not capture_contains(metadata, timestamp):
                 continue
 
-            img_msg: Image = deserialize_message(msg_data, Image)
-            if not img_msg.width or not img_msg.height or not img_msg.data:
+            img_msg = deserialize_message(msg_data, CompressedImage if compressed else Image)
+            if not img_msg.data or (not compressed and not (img_msg.width and img_msg.height)):
                 continue
 
             filename = f"frame_{count:06d}.png"
             filepath = os.path.join(images_dir, filename)
 
-            arr = image_to_ndarray(img_msg)
-
-            # bgr8 → RGB for proper PNG saving
-            if img_msg.encoding in ("bgr8", "8UC3"):
-                arr = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
-            elif img_msg.encoding in ("bgra8", "8UC4"):
-                arr = cv2.cvtColor(arr, cv2.COLOR_BGRA2RGBA)
-
-            png = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR) if arr.ndim == 3 and arr.shape[2] == 3 else arr
+            if compressed:
+                png = cv2.imdecode(np.frombuffer(img_msg.data, np.uint8), cv2.IMREAD_COLOR)
+                if png is None:
+                    raise ValueError(f"压缩图像解码失败: {timestamp}")
+            else:
+                png = image_to_ndarray(img_msg)
+                if img_msg.encoding == "rgb8":
+                    png = cv2.cvtColor(png, cv2.COLOR_RGB2BGR)
+                elif img_msg.encoding == "rgba8":
+                    png = cv2.cvtColor(png, cv2.COLOR_RGBA2BGRA)
             if not cv2.imwrite(filepath, png):
                 raise OSError(f"图像保存失败: {filepath}")
 

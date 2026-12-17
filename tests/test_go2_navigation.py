@@ -21,6 +21,25 @@ def twist(v, w, lateral=0.):
 
 
 class Bridge(unittest.TestCase):
+    def test_probe_and_replan_use_the_same_fallback(self):
+        from pathlib import Path
+        from xml.etree import ElementTree
+        import yaml
+
+        folder = Path(nav2.__file__).parent
+        config = yaml.safe_load(nav2.parameters(folder, "/test", .25))
+        planners = config["/test"]["planner_server"]["ros__parameters"]
+        tree = ElementTree.parse(folder / "navigate.xml")
+        ids = [n.attrib["planner_id"] for n in tree.findall(".//Fallback/ComputePathToPose")]
+        self.assertEqual(ids, planners["planner_plugins"])
+        self.assertEqual(planners[ids[1]]["plugin"], "nav2_smac_planner/SmacPlanner2D")
+        nav = nav2.Navigator(NS(), None, [], "/test")
+        nav.planner = Mock()
+        for results in ([3.], [math.inf, 4.5], [math.inf, math.inf], [None]):
+            nav._probe = Mock(side_effect=results)
+            self.assertEqual(nav.path_length([1., 0., 0.]), results[-1])
+            self.assertEqual([c.args[1] for c in nav._probe.call_args_list], ids[:len(results)])
+
     def test_speed_request_reaches_controller_and_ramp_without_raising_low_limits(self):
         from pathlib import Path
         import yaml
@@ -73,6 +92,9 @@ class Bridge(unittest.TestCase):
                     self.assertEqual(len(calls), 5)
                     self.assertTrue(all(c.args == (0., 0.) for c in calls[:-1]))
                     self.assertAlmostEqual(calls[-1].args[0], .015)
+                    self.assertEqual(nav.trace[-1]["nav2"], (.1, 0.))
+                    self.assertAlmostEqual(nav.trace[-1]["worker"][0], .015)
+                    self.assertIsNone(nav.trace[1]["nav2"])
 
     @unittest.skipUnless(find_spec("action_msgs"), "needs ROS action types")
     def test_missing_coverage_during_nav_silence_only_blocks_one_leg(self):
@@ -90,6 +112,9 @@ class Bridge(unittest.TestCase):
         with patch.object(nav2.time, "monotonic", side_effect=[0., .1, .1, .2]):
             self.assertEqual(nav._follow(stream, result, 10., [0., 0., 0.]), ("blocked", "no ray"))
         stream.send.assert_called_with(0., 0.)
+        self.assertEqual(nav.trace[0]["worker"], (0., 0.))
+        self.assertIsNone(nav.trace[-1]["worker"])
+        self.assertEqual(nav.trace[-1]["error"], "no ray")
 
     def test_missing_ray_holds_stop_until_confirmed_and_rechecks_current_command(self):
         s, rt, channel = Mock(), Mock(), Mock()
@@ -497,6 +522,22 @@ class Mission(unittest.TestCase):
             self.execute()
         self.assertEqual(self.nav.navigate.call_count, 1)
         self.rt.save.assert_not_called()
+
+    def test_initial_sweep_precedes_a_valid_frontier_and_replans_after_a_block(self):
+        self.rt.args.initial_sweep = True
+        summary = self.execute()
+        plans = [event for event in self.events if event["event"] == "frontier_plan"]
+        self.assertTrue(plans[0]["initial_sweep"])
+        self.assertEqual(plans[0]["reason"], "sweep")
+        self.assertEqual(plans[0]["goal"], [0., 0.])
+        self.assertAlmostEqual(plans[0]["goal_yaw"], math.pi/2)
+        self.assertEqual(plans[1]["reason"], "frontier")
+        self.assertEqual((summary["attempts"], summary["goals_reached"]), (3, 1))
+
+    def test_initial_sweep_cannot_enable_motion(self):
+        for all_goals, confirm in ((False, True), (True, False)):
+            with self.assertRaisesRegex(ValueError, "initial-sweep"):
+                launch.check_options(NS(initial_sweep=True, explore_all=all_goals, confirm_clear=confirm))
 
     def test_four_quarters_replan_and_verify_angular_motion_in_bag(self):
         sweep = dict(action="navigate", reason="sweep", goal=[0., 0.], goal_yaw=math.pi/2,

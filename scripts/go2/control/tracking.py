@@ -28,7 +28,8 @@ def tracking_driver(runtime):
     session = Session(monitor, runtime.tick, runtime.owner, runtime.stop_socket, onboard_interface())
     with ExitStack() as stack:
         session.camera = FrontCamera()
-        session.camera.start(stack, runtime.node, runtime.tick, deploy, session.iface, recording=True)
+        session.camera.start(stack, runtime.node, runtime.tick, deploy, session.iface, recording=True,
+                             compressed_topic=getattr(runtime, "compressed_topic", None))
         session.preflight(None)
         yield TrackingDriver(runtime, session)
 

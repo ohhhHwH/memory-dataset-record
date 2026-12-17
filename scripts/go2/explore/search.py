@@ -40,7 +40,7 @@ class Search(ExploreController):
 
     def choose(self, raw, pose, costmap=None, *, deferred=()):
         if deferred and self.strategy == "frontier_greedy":
-            # The straight-line favourite has no NavFn route. Prefer the
+            # The first route failed or needs a tight initial turn. Prefer the
             # upstream path-cost strategy for the next candidate on this
             # snapshot. Keep a single visit history and the original policy.
             alternate = copy(self)

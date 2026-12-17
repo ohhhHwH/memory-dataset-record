@@ -161,6 +161,40 @@ def _pivot(grid, free, along, across, res, pose, groups, result, confirmed_origi
                 path=[[float(px), float(py)]])
 
 
+def turn_touches_obstacle(grid, pose, path, lookahead, threshold):
+    """Prefer a start that the rectangular body can turn into on the current map.
+
+    A 2-D global search may fit the centreline through a gap while an
+    initial RPP alignment sweeps a corner across an occupied cell. This
+    estimate ranks frontier candidates only. It never clears unknown space
+    or authorizes a command.
+    """
+    px, py, yaw = pose
+    target = next((p for p in path if math.dist(p, (px, py)) >= lookahead), path[-1])
+    angle = math.remainder(math.atan2(target[1]-py, target[0]-px)-yaw, math.tau)
+    if abs(angle) <= threshold:
+        return False
+    info = grid.info
+    res, origin = info.resolution, info.origin.position
+    cx, cy = (px-origin.x)/res, (py-origin.y)/res
+    length, width = HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN
+    radius = math.hypot(length, width)
+    span = math.ceil(radius/res)+1
+    x0, y0 = max(0, int(cx)-span), max(0, int(cy)-span)
+    cells = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
+    rows, cols = np.nonzero(cells[y0:int(cy)+span+1, x0:int(cx)+span+1] > 0)
+    if not len(rows):
+        return False
+    dx, dy = (cols+x0+.5-cx)*res, (rows+y0+.5-cy)*res
+    # RPP starts translating once the remaining heading error is small.
+    turn = angle-math.copysign(threshold, angle)
+    angles = np.linspace(yaw, yaw+turn, math.ceil(2*radius*abs(turn)/res)+1)[:, None]
+    c, s = np.cos(angles), np.sin(angles)
+    u = np.maximum(0., np.abs(c*dx+s*dy)-length)
+    v = np.maximum(0., np.abs(c*dy-s*dx)-width)
+    return bool(np.any(u*u+v*v <= res*res/2))
+
+
 def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None):
     """Check the next 0.6 s of the padded footprint against the original grid.
 
