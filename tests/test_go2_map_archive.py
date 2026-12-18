@@ -69,6 +69,15 @@ class MapArchive(unittest.TestCase):
         self.assertEqual((self.raw / "map/grid.bin").read_bytes(), bytes([0, 100, 255, 50]))
         self.assertEqual((self.raw / "map/occupancy.pgm").read_bytes(), b"P5\n2 2\n255\n" + bytes([205, 205, 254, 0]))
         params = yaml.safe_load((self.raw / "map/occupancy.yaml").read_text())
+        self.assertEqual(snap["map_export_version"], 2)
+        # Decode with the exported thresholds, in bottom-up grid order.
+        pgm = (self.raw / "map/occupancy.pgm").read_bytes().split(b"\n", 3)[3]
+
+        def decode(px):
+            p = (255 - px) / 255
+            return 100 if p > params["occupied_thresh"] else 0 if p < params["free_thresh"] else -1
+
+        self.assertEqual([decode(px) for px in pgm[2:] + pgm[:2]], [0, 100, -1, -1])
         self.assertEqual(params["origin"][:2], [1., -2.])
         self.assertAlmostEqual(params["origin"][2], math.pi / 2)
         self.assertEqual(len(snap["files"]), 5)
@@ -84,6 +93,19 @@ class MapArchive(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "SHA-256"):
                 archive.verify(self.raw, self.meta)
             path.write_bytes(original)
+
+    def test_legacy_yaml_is_only_valid_for_legacy_snapshots(self):
+        snap = self.meta["map_snapshot"] = archive.finalize(self.raw, self.meta)
+        name = "map/occupancy.yaml"
+        path = self.raw / name
+        params = yaml.safe_load(path.read_text())
+        params["free_thresh"] = .25
+        path.write_text(yaml.safe_dump(params, sort_keys=False))
+        snap["files"][name] = archive._digest(self.raw, name)
+        with self.assertRaisesRegex(ValueError, "PGM"):
+            archive.verify(self.raw, self.meta)
+        del snap["map_export_version"]
+        archive.verify(self.raw, self.meta)
 
     def test_no_latched_fallback_or_invalid_grids(self):
         self.meta["capture_start_ns"] = 17

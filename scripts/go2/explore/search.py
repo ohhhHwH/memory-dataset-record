@@ -38,25 +38,25 @@ class Search(ExploreController):
         # Never persist a deferral as a failure or a visited frontier.
         return first
 
-    def choose(self, raw, pose, costmap=None, *, deferred=()):
+    def choose(self, raw, pose, costmap=None, *, deferred=(), measured_area=None):
         if deferred and self.strategy == "frontier_greedy":
             # The first route failed or needs a tight initial turn. Prefer the
             # upstream path-cost strategy for the next candidate on this
             # snapshot. Keep a single visit history and the original policy.
             alternate = copy(self)
             alternate.strategy = "mrtsp"
-            candidate = alternate._choose(raw, pose, costmap, deferred)
+            candidate = alternate._choose(raw, pose, costmap, deferred, measured_area)
             if candidate["reason"] == "frontier":
                 candidate["selection_strategy"] = alternate.strategy
                 return candidate
-        return self._choose(raw, pose, costmap, deferred)
+        return self._choose(raw, pose, costmap, deferred, measured_area)
 
-    def _choose(self, raw, pose, costmap, deferred):
+    def _choose(self, raw, pose, costmap, deferred, measured_area):
         import numpy as np
 
         x, y, yaw = pose
         self.track(pose)
-        view = self._observe(raw, pose, costmap)
+        view = self._observe(raw, pose, costmap, measured_area=measured_area)
         info = dict(area_m2=view.area_m2, frontiers=view.frontiers, action=None,
                     goal=None, frontier=None, min_size=view.min_size,
                     trail_positions=len(self.trail), costmap_used=costmap is not None)

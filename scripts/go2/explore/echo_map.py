@@ -111,10 +111,10 @@ class Echoes:
 
     def save(self, path):
         s = self.slam
-        if not self.hits or s.grid is None or s.pose is None:
+        if not self.hits or s.observed_grid is None or s.pose is None:
             raise RuntimeError("缺少配对原始点云或 SLAM 地图")
         self_hits, uncertain = np.vstack(self.hits), np.vstack(self.uncertain)
-        grid = s.grid
+        grid = s.observed_grid
         info, stamp = grid.info, grid.header.stamp
         p, q = info.origin.position, info.origin.orientation
         yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))

@@ -31,7 +31,8 @@ def _plan(runtime, nav, pool):
     # search. OccupancyGrid messages are replaced, never edited in place.
     while True:
         revision = getattr(runtime, "map_recoveries", 0)
-        snapshot = SimpleNamespace(grid=runtime.slam.grid, pose=runtime.slam.pose)
+        snapshot = SimpleNamespace(grid=runtime.slam.grid, pose=runtime.slam.pose,
+                                   observed_grid=getattr(runtime.slam, "observed_grid", None))
         costmap = nav.fresh_costmap()
         deferred = set()
         fallback = None
@@ -117,7 +118,7 @@ class LocalNavigation:
         if any(math.hypot(start.x-p.x, start.y-p.y) < 2*self.rt.search.BLIND_RADIUS_M
                for p in self.scan_origins):
             return False
-        before = sector_coverage(slam.grid, slam.pose)
+        before = sector_coverage(slam.observed_grid, slam.pose)
         print(f"GO2_REAR before={before:.3f}", flush=True)
         if before >= MIN_COVERAGE:
             return False
@@ -130,7 +131,7 @@ class LocalNavigation:
         def side_score(direction):
             side = "left" if direction > 0 else "right"
             ranges = [row[side] for _, row in list(slam._near)[-3:] if math.isfinite(row[side])]
-            return min(ranges, default=0.), sector_coverage(slam.grid, slam.pose, direction*math.pi/2)
+            return min(ranges, default=0.), sector_coverage(slam.observed_grid, slam.pose, direction*math.pi/2)
 
         for sign in sorted((1, -1), key=side_score, reverse=True):
             try:
@@ -166,7 +167,7 @@ class LocalNavigation:
                             area_m2=choice["area_m2"], frontiers=choice["frontiers"])
                 outcome = self.navigate(goal, rear_anchor=start)
                 anchor = slam.map_pose(start)
-                after = sector_coverage(slam.grid, anchor)
+                after = sector_coverage(slam.observed_grid, anchor)
                 error = math.remainder(slam.pose[2]-anchor[2]-sign*quarter*math.pi/2, math.tau)
                 print(f"GO2_REAR quarter={quarter} outcome={outcome} coverage={after:.3f} "
                       f"error_rad={error:.3f}", flush=True)
@@ -242,7 +243,7 @@ class LocalNavigation:
         after = self.rt.slam.pose
         if rear_anchor is not None:
             anchor = self.rt.slam.map_pose(rear_anchor)
-            receipt["rear_coverage_after"] = sector_coverage(self.rt.slam.grid, anchor)
+            receipt["rear_coverage_after"] = sector_coverage(self.rt.slam.observed_grid, anchor)
             receipt["rear_heading_error_rad"] = math.remainder(after[2]-anchor[2]-math.pi, math.tau)
             receipt["rear_observed"] = receipt["rear_coverage_after"] >= MIN_COVERAGE
         if receipt["outcome"] == "reached" and (

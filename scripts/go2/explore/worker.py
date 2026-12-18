@@ -38,6 +38,7 @@ class Outputs:
         from rclpy.qos import DurabilityPolicy, QoSProfile
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map = node.create_publisher(OccupancyGrid, ns + "/occupancy", qos)
+        self.navigation = node.create_publisher(OccupancyGrid, ns + "/navigation_grid", qos)
         self.pose = node.create_publisher(PoseStamped, ns + "/pose_out", 5)
         identity = dict(map_id=args.map, mode="mapping", generation=args.generation)
         try:
@@ -53,7 +54,8 @@ class Outputs:
     def publish(self, slam):
         from geometry_msgs.msg import PoseStamped
         if self.previous is not slam.grid:
-            self.map.publish(slam.grid)
+            self.map.publish(slam.observed_grid)
+            self.navigation.publish(slam.grid)
             self.lifecycle.publish(self.identity)
             self.previous = slam.grid
         if slam.pose_stamp != self.last_pose:

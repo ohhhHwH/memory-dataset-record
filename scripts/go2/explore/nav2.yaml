@@ -83,7 +83,7 @@ __NS__:
         plugins: [static_layer, obstacles, inflation]
         static_layer:
           plugin: nav2_costmap_2d::StaticLayer
-          map_topic: __NS__/occupancy
+          map_topic: __NS__/navigation_grid
           map_subscribe_transient_local: true
         obstacles:
           plugin: nav2_costmap_2d::ObstacleLayer
@@ -120,7 +120,7 @@ __NS__:
         plugins: [static_layer, obstacles, inflation]
         static_layer:
           plugin: nav2_costmap_2d::StaticLayer
-          map_topic: __NS__/occupancy
+          map_topic: __NS__/navigation_grid
           map_subscribe_transient_local: true
         obstacles:
           plugin: nav2_costmap_2d::ObstacleLayer

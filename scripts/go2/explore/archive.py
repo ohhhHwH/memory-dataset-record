@@ -121,8 +121,11 @@ def _map_server(snapshot, grid):
     w, h = snapshot["width"], snapshot["height"]
     x, y, z, wq = snapshot["origin_xyzw"]
     yaw = math.atan2(2 * (wq * z + x * y), 1 - 2 * (y * y + z * z))
+    # As in Robonix save_map.py, use a cutoff between the PGM encodings
+    # for free (254 -> 0.004) and unknown (205 -> 0.196). This is a pixel
+    # decoding threshold, independent of the source grid quantization.
     params = dict(image="occupancy.pgm", mode="trinary", resolution=snapshot["resolution_m"],
-                  origin=[*snapshot["origin_xyz_m"][:2], yaw], negate=0, occupied_thresh=0.65, free_thresh=0.25)
+                  origin=[*snapshot["origin_xyz_m"][:2], yaw], negate=0, occupied_thresh=0.65, free_thresh=0.1)
     colors = bytes(254 if v <= 25 else 0 if 65 <= v <= 100 else 205 for v in range(256))
     pixels = grid.translate(colors)
     pgm = f"P5\n{w} {h}\n255\n".encode() + b"".join(pixels[i:i+w] for i in range(len(grid)-w, -1, -w))
@@ -141,7 +144,7 @@ def finalize(session: Path, meta: dict) -> dict:
             raise ValueError(f"地图输出路径为链接 {name}")
         path.write_bytes(data)
         files[name] = _digest(session, name)
-    return dict(snap, files=files)
+    return dict(snap, files=files, map_export_version=2)
 
 
 def verify(session: Path, meta: dict) -> None:
@@ -159,6 +162,13 @@ def verify(session: Path, meta: dict) -> None:
     if _check_grid(snap, grid) != snap["known_cells"]:
         raise ValueError("已知栅格数不符")
     pgm, params = _map_server(snap, grid)
+    # Verify immutable legacy archives against their original metadata.
+    # Version 1 YAML is for provenance only. Re-export before using it.
+    version = snap.get("map_export_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("未知的地图导出版本")
+    if version == 1:
+        params["free_thresh"] = 0.25
     if (pgm != (session / "map/occupancy.pgm").read_bytes()
             or params != yaml.safe_load((session / "map/occupancy.yaml").read_text(encoding="utf-8"))):
         raise ValueError("地图 PGM 或 YAML 与原始占据栅格不符")

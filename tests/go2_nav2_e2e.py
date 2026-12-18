@@ -23,7 +23,7 @@ class Room:
         self.slam = self
         self.node = n = rclpy.create_node("go2_sim", namespace=self.namespace)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.grid_pub = n.create_publisher(OccupancyGrid, "occupancy", qos)
+        self.grid_pub = n.create_publisher(OccupancyGrid, "navigation_grid", qos)
         self.tf = n.create_publisher(TFMessage, "tf", 100)
         self.odom = n.create_publisher(Odometry, "odom", 10)
         self.scan = n.create_publisher(LaserScan, "scan", 5)

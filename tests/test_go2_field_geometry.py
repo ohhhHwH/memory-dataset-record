@@ -8,6 +8,61 @@ import unittest
 
 @unittest.skipUnless(find_spec("numpy"), "requires numpy")
 class FieldGeometry(unittest.TestCase):
+    def test_single_static_returns_on_recorded_grids(self):
+        from array import array
+        from scripts.go2.explore.controller import decision
+        from scripts.go2.explore.search import Search
+        from scripts.go2.explore.slam import Slam
+
+        path = Path(__file__).parent / "fixtures/go2_20261218_pivots.json"
+        runs = json.loads(path.read_text())
+        self.assertEqual(len(runs), 4)
+        for r, count in zip(runs, (5, 18, 8, 6)):
+            with self.subTest(stamp_ns=r["stamp_ns"]):
+                x, y = r["origin"]
+                cells = r["cells"]
+                h, w = len(cells), len(cells[0])
+                origin = NS(position=NS(x=x, y=y), orientation=NS(x=0, y=0, z=0, w=1))
+                info = NS(origin=origin, resolution=r["resolution"], width=w, height=h)
+                raw = array("b", ({"?": -1, "#": 100, ".": 0}[c] for row in cells for c in row))
+                sec, ns = divmod(r["stamp_ns"], 10**9)
+                grid = NS(header=NS(frame_id="map", stamp=NS(sec=sec, nanosec=ns)),
+                          info=info, data=raw[:])
+                slam = Slam(None, "/go2_init_recorded", tracking=True)
+                # No pose or crossing-ray history is needed for static filtering.
+                slam._on_grid(grid)
+                self.assertIs(slam.observed_grid, grid)
+                self.assertEqual(slam.isolated_cleared, count)
+                expected = raw[:]
+                for k, value in enumerate(raw):
+                    row, col = divmod(k, w)
+                    if value > 0 and not any(
+                            cells[j][i] == "#" and (j, i) != (row, col)
+                            for j in range(max(row-1, 0), min(row+2, h))
+                            for i in range(max(col-1, 0), min(col+2, w))):
+                        expected[k] = 0
+                self.assertEqual(slam.grid.data, expected)
+                self.assertIs(slam._navigation_grid(slam.grid), slam.grid)
+                view = NS(grid=slam.grid, observed_grid=grid, pose=r["pose"])
+                for strategy in ("frontier_greedy", "mrtsp"):
+                    search = Search(strategy)
+                    result = decision(view, [], navigation=True, search=search)
+                    area = raw.count(0)*info.resolution**2
+                    self.assertAlmostEqual(result["area_m2"], area)
+                    self.assertAlmostEqual(search.progress_area, area)
+                self.assertEqual(grid.data, raw)
+
+    def test_nav2_static_grid_is_separate_from_observations(self):
+        import yaml
+        from scripts.go2.explore import nav2
+        ns = "/go2_init_recorded"
+        config = yaml.safe_load(nav2.parameters(Path(nav2.__file__).parent, ns, .15))[ns]
+        for layer in ("local_costmap", "global_costmap"):
+            params = config[layer][layer]["ros__parameters"]
+            self.assertEqual(params["static_layer"]["map_topic"], ns + "/navigation_grid")
+            self.assertEqual(params["obstacles"]["body"]["topic"], ns + "/scan")
+            self.assertTrue(params["obstacles"]["body"]["marking"])
+
     def test_front_thigh_occlusion_preserves_adjacent_returns(self):
         import numpy as np
         from scripts.go2.control.self_filter import _thigh_shadow

@@ -231,7 +231,7 @@ def turn_touches_obstacle(grid, pose, path, lookahead, threshold):
 
 
 def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, conflict=None, verified_pivot=False):
-    """Check the next 0.6 s of the padded footprint against the original grid.
+    """Check the next 0.6 s of the padded footprint against the navigation grid.
 
     Fresh real rays can resolve unknown cells before the next map update.
     The initially confirmed turning area stays fixed in the world. Actual
@@ -327,7 +327,8 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, confl
 
 def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
          pose: tuple[float, float, float], *, visited=(), rescan=False, confirmed_origin=None,
-         navigation=False, failed=(), search=None, costmap=None, strategy="frontier_greedy", deferred=()) -> dict:
+         navigation=False, failed=(), search=None, costmap=None, strategy="frontier_greedy", deferred=(),
+         measured_area=None) -> dict:
     """Choose a navigation goal or bounded short action, in meters and radians.
 
     A missing action is a stop condition, never a claim of complete coverage.
@@ -354,7 +355,8 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
             search = Search(strategy)
             search.reached.extend(visited)
             search.failed.extend(failed)
-        return search.choose(GridView(grid, res, ox, oy, w, h), (px, py, yaw), costmap, deferred=deferred)
+        return search.choose(GridView(grid, res, ox, oy, w, h), (px, py, yaw), costmap,
+                             deferred=deferred, measured_area=measured_area)
 
     def cell(point):
         return math.floor(point[0]/res), math.floor(point[1]/res)
@@ -367,7 +369,8 @@ def plan(grid: np.ndarray, resolution: float, origin: tuple[float, float],
 
     free = grid == 0
     result = dict(action=None, reason="unsafe_start", frontiers=0,
-                  area_m2=float(free.sum())*res*res, frontier=None, goal=None,
+                  area_m2=float(free.sum())*res*res if measured_area is None else measured_area,
+                  frontier=None, goal=None,
                   path=[], step_m=0., turn_rad=0.)
     if not (0 <= start[0] < w*res and 0 <= start[1] < h*res):
         return result

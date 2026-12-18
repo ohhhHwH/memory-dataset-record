@@ -63,21 +63,22 @@ def cover(grid, bounds):
 
 
 def isolated_cells(grid):
-    """Find single occupied cells with no edge or diagonal neighbour."""
+    """Single occupied pixels in one static grid, including its perimeter."""
     import numpy as np
 
     info = grid.info
-    data = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
-    rows, cols = np.nonzero(data > 0)
-    # No wrapping at row boundaries. A lone cell at the map boundary
-    # cannot be distinguished from a partially observed surface.
-    inner = (rows > 0) & (rows < info.height-1) & (cols > 0) & (cols < info.width-1)
-    rows, cols = rows[inner], cols[inner]
+    data = (np.frombuffer(grid.data, dtype=np.int8) if isinstance(grid.data, bytes)
+            else np.asarray(grid.data, dtype=np.int8))
+    occupied = data.reshape(info.height, info.width) > 0
+    rows, cols = np.nonzero(occupied)
+    # Inspect the unmodified map once. Padding prevents wraparound and
+    # leaves edge pairs and diagonal runs intact.
+    padded = np.pad(occupied, 1)
     single = np.ones(len(rows), dtype=bool)
-    for dr in (-1, 0, 1):
-        for dc in (-1, 0, 1):
-            if dr or dc:
-                single &= data[rows+dr, cols+dc] <= 0
+    for dr in range(3):
+        for dc in range(3):
+            if (dr, dc) != (1, 1):
+                single &= ~padded[rows+dr, cols+dc]
     return rows[single], cols[single]
 
 
@@ -258,7 +259,7 @@ class Slam:
         # Humble stamps map->odom at the last input scan plus transform_timeout.
         # Maintain overlap with live odometry even while Nav2 slows or pivots.
         self._match_interval = .2 if tracking else 1.
-        self.grid = self._odom = self._correction = None
+        self.grid = self.observed_grid = self._odom = self._correction = None
         self.pose_stamp = None
         self._pending = deque(maxlen=32)
         self._still_scans = deque(maxlen=6)
@@ -640,13 +641,12 @@ class Slam:
     def _observed(self, x, y, resolution):
         return bool(self._ray_coverage(x, y, resolution).all())
 
-    def _ray_coverage(self, x, y, resolution, *, clearing=False):
+    def _ray_coverage(self, x, y, resolution):
         """Only real rays crossing each unknown cell can cover a lagging grid."""
         import numpy as np
 
         now = time.monotonic()
-        votes = np.zeros(len(x), dtype=np.int32)
-        hit = np.zeros(len(x), dtype=bool)
+        covered = np.zeros(len(x), dtype=bool)
         for stamp, old, rays, _ in reversed(self._recent):
             if now-stamp > .25:
                 break
@@ -655,22 +655,18 @@ class Slam:
             a, b = dx+c*x-s*y-LIDAR_X, dy+s*x+c*y
             distance = np.hypot(a, b)
             beam = (np.arctan2(b, a)+math.pi)*(BEAMS/math.tau)
-            seen = np.zeros(len(x), dtype=bool)
             for offset in (0, -1, 1):
                 index = np.rint(beam).astype(int)+offset
                 reach = rays[index % BEAMS]
                 error = (abs(index-beam)+.5)*(math.tau/BEAMS)*distance
-                seen |= (np.isfinite(reach) & (reach > distance+resolution/math.sqrt(2))
-                         & (error < resolution/2))
-                if clearing:
-                    hit |= np.abs(reach-distance) <= resolution/math.sqrt(2)
-            votes += seen
-            if not clearing and votes.all():
+                covered |= (np.isfinite(reach) & (reach > distance+resolution/math.sqrt(2))
+                            & (error < resolution/2))
+            if covered.all():
                 break
-        return (votes >= 2) & ~hit if clearing else votes > 0
+        return covered
 
     def _navigation_grid(self, grid):
-        """Clear isolated speckle only when different raw scans see through it."""
+        """Do not inflate static singletons. Live scan and near-field checks stay independent."""
         import numpy as np
         from array import array
 
@@ -678,18 +674,11 @@ class Slam:
         self.isolated_candidates += len(rows)
         if not len(rows):
             return grid
-        x, y, yaw = self.pose
-        origin, res = grid.info.origin.position, grid.info.resolution
-        dx, dy = origin.x+(cols+.5)*res-x, origin.y+(rows+.5)*res-y
-        c, s = math.cos(yaw), math.sin(yaw)
-        clear = self._ray_coverage(c*dx+s*dy, c*dy-s*dx, res, clearing=True)
-        if not clear.any():
-            return grid
         nav = copy(grid)
         nav.data = array("b", grid.data)
         cells = np.frombuffer(nav.data, dtype=np.int8).reshape(grid.info.height, grid.info.width)
-        cells[rows[clear], cols[clear]] = 0
-        self.isolated_cleared += int(clear.sum())
+        cells[rows, cols] = 0
+        self.isolated_cleared += len(rows)
         return nav
 
     @property
@@ -714,8 +703,10 @@ class Slam:
                 a, b, c, d = self._bounds or (x, y, x, y)
                 self._bounds = min(a, x-.5), min(b, y-.5), max(c, x+.5), max(d, y+.5)
                 grid = cover(grid, self._bounds)
-                grid = self._navigation_grid(grid)
-            self.grid = grid
+            # Archive and measure the observation, share one independent
+            # static layer between Explore, Nav2 and the footprint checks.
+            self.observed_grid = grid
+            self.grid = self._navigation_grid(grid)
             if not self._moved():
                 self._grid_match_stamp = min(self._matched_stamp, timestamp(grid.header.stamp))
             self._seen["栅格"] = time.monotonic()

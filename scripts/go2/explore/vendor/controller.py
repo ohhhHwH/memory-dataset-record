@@ -90,13 +90,13 @@ class ExploreController:
             cells.update((cx + dx, cy + dy) for dx, dy in disk)
         return cells
 
-    def _observe(self, gv, pose_xyyaw, costmap):
+    def _observe(self, gv, pose_xyyaw, costmap, *, measured_area=None):
         """Use the original map for progress and a copy for frontier search."""
         from .frontier import fill_traversed, mapped_free_area_m2, overlay_lethal, total_frontier_count
 
         pose = pose_xyyaw[:2]
         visited = self._visited_cells(gv, self.trail.copy())
-        area = mapped_free_area_m2(gv)
+        area = mapped_free_area_m2(gv) if measured_area is None else measured_area
         if self.progress_area is None or area - self.progress_area > self.PROGRESS_AREA_DELTA_M2:
             self.progress_time = time.monotonic()
             self.progress_area = area

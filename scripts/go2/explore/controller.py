@@ -23,9 +23,15 @@ def decision(slam, visited, *, rescan=False, confirmed_origin=None, navigation=F
             or not (abs(q.x)+abs(q.y)+abs(q.z) < 1e-5 and abs(abs(q.w)-1) < 1e-5)):
         raise RuntimeError("不支持旋转或非 map 坐标的栅格")
     array = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
+    observed = getattr(slam, "observed_grid", None)
+    # Ignoring a static return must not earn exploration progress.
+    measured_area = None
+    if observed is not None and observed is not grid:
+        cells = np.frombuffer(observed.data, dtype=np.int8)
+        measured_area = float(np.count_nonzero(cells == 0)) * info.resolution**2
     return plan(array, info.resolution, (p.x, p.y), slam.pose, visited=visited,
                 rescan=rescan, confirmed_origin=confirmed_origin, navigation=navigation, failed=failed,
-                search=search, costmap=costmap, deferred=deferred)
+                search=search, costmap=costmap, deferred=deferred, measured_area=measured_area)
 
 
 def step_command(choice, log: Path):
