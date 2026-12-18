@@ -77,8 +77,9 @@ __NS__:
         transform_tolerance: 0.3
         resolution: 0.05
         track_unknown_space: true
-        footprint: "[[0.40,0.25],[0.40,-0.25],[-0.40,-0.25],[-0.40,0.25]]"
-        footprint_padding: 0.05
+        # guard.padded_footprint includes the entire 5 cm clearance.
+        footprint: "__PADDED_FOOTPRINT__"
+        footprint_padding: 0.0
         plugins: [static_layer, obstacles, inflation]
         static_layer:
           plugin: nav2_costmap_2d::StaticLayer
@@ -113,8 +114,9 @@ __NS__:
         width: 5
         height: 5
         resolution: 0.05
-        footprint: "[[0.40,0.25],[0.40,-0.25],[-0.40,-0.25],[-0.40,0.25]]"
-        footprint_padding: 0.05
+        # Use the same already padded polygon as the global costmap.
+        footprint: "__PADDED_FOOTPRINT__"
+        footprint_padding: 0.0
         plugins: [static_layer, obstacles, inflation]
         static_layer:
           plugin: nav2_costmap_2d::StaticLayer

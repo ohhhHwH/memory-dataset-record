@@ -251,7 +251,11 @@ class TrackingStream:
         if (dx < -.025 or abs(dy) > .055 or math.hypot(dx, dy) > self.travel + TURN_DRIFT_M
                 or abs(angle) > abs(self.rotation) + .18
                 or (abs(self.rotation) > .05 and angle*math.copysign(1., self.rotation) < -.045)):
-            raise RuntimeError("跟踪实际位移、漂移或转向与指令不符")
+            phase = "停车复核" if self.waiting_since is not None and not self.moving else "跟踪"
+            raise RuntimeError(f"{phase}实际位移、漂移或转向与指令不符，"
+                               f"窗口 {now-self.since:.3f} s，实测 dx={dx:.4f} dy={dy:.4f} m "
+                               f"yaw={angle:.4f} rad，指令累计 {self.travel:.4f} m {self.rotation:.4f} rad，"
+                               f"前一指令 v={self.v:.4f} w={self.w:.4f}")
         if now-self.since >= .6:
             self.origin, self.since = pose, now
             self.travel = self.rotation = 0.

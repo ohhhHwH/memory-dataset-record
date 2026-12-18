@@ -8,7 +8,8 @@ import math
 
 import numpy as np
 
-from ..control.guard import HALF_LENGTH, HALF_WIDTH, MARGIN, TURN_DRIFT_M, TURN_RADIUS_M, pivot_gap
+from ..control.guard import (CORRIDOR_HALF_WIDTH_M, FORWARD_LIMIT_M, HALF_LENGTH, HALF_WIDTH,
+                             MARGIN, TURN_DRIFT_M, TURN_RADIUS_M, body_distance, pivot_gap)
 from .vendor.frontier import GridView, anchor_cell, cluster_frontiers, find_frontier_cells
 
 # Only for the bounded short-step diagnostic. Full exploration uses Search.
@@ -161,6 +162,41 @@ def _pivot(grid, free, along, across, res, pose, groups, result, confirmed_origi
                 path=[[float(px), float(py)]])
 
 
+def departure_distance(grid, pose):
+    """Find one short, straight approach on known ground before selecting a new frontier.
+
+    Start with room for the rear corners to leave a tight turn. Shorten the
+    goal to leave the existing forward stop distance at the end of the leg.
+    Only new ground must be observed. A hit anywhere inside the body still
+    vetoes the approach. The regular live checks apply to every command.
+    """
+    info = grid.info
+    res, origin = info.resolution, info.origin.position
+    x, y, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    cx, cy = (x-origin.x)/res, (y-origin.y)/res
+    radius = math.ceil((TURN_RADIUS_M+FORWARD_LIMIT_M+CORRIDOR_HALF_WIDTH_M)/res)
+    cols = np.arange(int(cx)-radius, int(cx)+radius+1)
+    rows = np.arange(int(cy)-radius, int(cy)+radius+1)
+    cells = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
+    patch = cells[np.ix_(rows.clip(0, info.height-1), cols.clip(0, info.width-1))]
+    patch[:, (cols < 0) | (cols >= info.width)] = -1
+    patch[(rows < 0) | (rows >= info.height), :] = -1
+    j, i = np.nonzero(patch)
+    dx, dy = (cols[i]+.5-cx)*res, (rows[j]+.5-cy)*res
+    along, across = c*dx+s*dy, np.abs(c*dy-s*dx)
+    pad = res/math.sqrt(2)
+    occupied = patch[j, i] > 0
+    width, length = HALF_WIDTH+MARGIN+pad, HALF_LENGTH+MARGIN+pad
+    if np.any(occupied & (body_distance(along, across) <= MARGIN+pad)):
+        return 0.
+    ahead = (along >= HALF_LENGTH-pad) & (across <= width)
+    hits = occupied & (along >= HALF_LENGTH-pad) & (across <= CORRIDOR_HALF_WIDTH_M+pad)
+    distance = min(TURN_RADIUS_M, np.min(along[ahead]-length, initial=TURN_RADIUS_M),
+                   np.min(along[hits]-pad-FORWARD_LIMIT_M, initial=TURN_RADIUS_M))
+    return max(0., math.floor(distance/res)*res)
+
+
 def turn_touches_obstacle(grid, pose, path, lookahead, threshold):
     """Prefer a start that the rectangular body can turn into on the current map.
 
@@ -190,9 +226,8 @@ def turn_touches_obstacle(grid, pose, path, lookahead, threshold):
     turn = angle-math.copysign(threshold, angle)
     angles = np.linspace(yaw, yaw+turn, math.ceil(2*radius*abs(turn)/res)+1)[:, None]
     c, s = np.cos(angles), np.sin(angles)
-    u = np.maximum(0., np.abs(c*dx+s*dy)-length)
-    v = np.maximum(0., np.abs(c*dy-s*dx)-width)
-    return bool(np.any(u*u+v*v <= res*res/2))
+    gap = body_distance(c*dx+s*dy, c*dy-s*dx)
+    return bool(np.any(gap <= MARGIN+res/math.sqrt(2)))
 
 
 def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, conflict=None):
@@ -224,12 +259,10 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, confl
     length, width = HALF_LENGTH+MARGIN+pad, HALF_WIDTH+MARGIN+pad
     occupied = patch[j, i] > 0
 
-    def touches(along, across):
-        # Distance from the cell centre to the padded rectangle. Adding the
-        # cell half diagonal on both axes double counts it at each corner.
-        ex = np.maximum(0., np.abs(along)-(HALF_LENGTH+MARGIN))
-        ey = np.maximum(0., np.abs(across)-(HALF_WIDTH+MARGIN))
-        return ex*ex+ey*ey <= pad*pad
+    def touches(along, across, extra=0.):
+        # A disk around the cell centre covers the whole cell. Add the
+        # physical margin once, including at the corners of the chassis.
+        return body_distance(along, across) <= MARGIN+pad+extra
 
     def blocked(mask, kind):
         if conflict is not None:
@@ -244,13 +277,13 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, confl
         return blocked(present, "occupied")
     if confirmed_origin is not None:
         cx, cy = confirmed_origin[:2]
-        # For a pure pivot every point of the padded footprint stays in
-        # this fixed disk, including measured centre drift. A partially
-        # intersecting cell may have its centre outside the disk. Test
-        # actual occupied cells with their full extent in either case.
-        corner = math.hypot(HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN)
+        # A partially intersecting unknown cell can have its centre outside
+        # the confirmed disk. Use containment of the entire rotating body,
+        # including the measured centre displacement and radial clearance.
+        # The separate odometry drift check still applies to each command.
+        corner = math.hypot(HALF_LENGTH, HALF_WIDTH)+MARGIN
         drift = math.hypot(px-cx, py-cy)
-        if v == 0 and w != 0 and drift <= TURN_DRIFT_M and drift+corner <= TURN_RADIUS_M:
+        if v == 0 and w != 0 and drift+corner <= TURN_RADIUS_M:
             check = occupied
         else:
             confirmed = np.hypot(dx+px-cx, dy+py-cy) <= TURN_RADIUS_M
@@ -267,11 +300,15 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, confl
             # Both rear corners recede during small steering corrections.
             outside = (a > HALF_LENGTH-pad) | (np.abs(b) > width)
         swept = np.zeros_like(occupied)
-        for t in (.15, .30, .45, .60):
+        # Bound motion between 20 Hz samples by the fastest corner's
+        # travel over half a sample interval, including both endpoints.
+        extra = .025*(abs(v)+abs(w)*math.hypot(HALF_LENGTH, HALF_WIDTH))
+        for index in range(13):
+            t = index*.05
             angle = w*t
             u, z = math.cos(angle), math.sin(angle)
             tx, ty = v*z/w, v*(1-u)/w
-            swept |= touches(u*(a-tx)+z*(b-ty), u*(b-ty)-z*(a-tx))
+            swept |= touches(u*(a-tx)+z*(b-ty), u*(b-ty)-z*(a-tx), extra)
         swept &= occupied | outside
     remaining = swept & check
     if not np.any(remaining):

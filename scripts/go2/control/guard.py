@@ -12,8 +12,8 @@ AXES = {
     "turn-left": (0, 0, 1), "turn-right": (0, 0, -1),
 }
 PAIRS = {"round-trip": ("forward", "backward"), "turn-pair": ("turn-left", "turn-right")}
-# Board soma.yaml footprint ±0.40 by ±0.25 m. Include Nav2's 0.05 m axis
-# padding, then the permitted center drift. Round outwards to a centimeter.
+# Board soma.yaml footprint ±0.40 by ±0.25 m. The enclosing disk is
+# deliberately conservative. Check actual contacts by Euclidean clearance.
 HALF_LENGTH, HALF_WIDTH, MARGIN = .40, .25, .05
 TURN_DRIFT_M = .035
 TURN_RADIUS_M = math.ceil((math.hypot(HALF_LENGTH+MARGIN, HALF_WIDTH+MARGIN) + TURN_DRIFT_M) * 100) / 100
@@ -212,6 +212,31 @@ def tracking_action(v, w):
     return "turn-left" if w > 0 else "turn-right"
 
 
+def body_distance(x, y):
+    """Shortest distance to the unpadded chassis rectangle in base_link."""
+    import numpy as np
+    return np.hypot(np.maximum(0., np.abs(x)-HALF_LENGTH),
+                    np.maximum(0., np.abs(y)-HALF_WIDTH))
+
+
+def padded_footprint():
+    """Circumscribe each 5 cm corner arc with tangents for Nav2's polygon.
+
+    Nav2's axis-wise vertex padding would add sqrt(2) times the requested
+    clearance along a diagonal. The tangent polygon never cuts inside the
+    requested clearance. Axis-aligned extents are unchanged.
+    """
+    step = math.pi/8
+    radius = MARGIN/math.cos(step/2)
+    vertices = []
+    for i in range(16):
+        a = (i+.5)*step
+        c, s = math.cos(a), math.sin(a)
+        vertices.append([math.copysign(HALF_LENGTH, c)+radius*c,
+                         math.copysign(HALF_WIDTH, s)+radius*s])
+    return vertices
+
+
 def pivot_gap(x, y, direction, cell_pad):
     """Lower bound on distance to the swept padded body throughout one pivot.
 
@@ -224,9 +249,8 @@ def pivot_gap(x, y, direction, cell_pad):
     gap = np.full_like(x, np.inf, dtype=float)
     for angle in direction*angles:
         c, s = math.cos(angle), math.sin(angle)
-        u, v = np.abs(c*x+s*y)-length, np.abs(c*y-s*x)-width
-        gap = np.minimum(gap, np.hypot(np.maximum(0., u), np.maximum(0., v)))
-    return gap - (cell_pad + TURN_DRIFT_M + .5*stride*math.hypot(length, width))
+        gap = np.minimum(gap, body_distance(c*x+s*y, c*y-s*x))
+    return gap - (MARGIN + cell_pad + TURN_DRIFT_M + .5*stride*math.hypot(length, width))
 
 
 def check_pivot(ranges, action, pose, scans):

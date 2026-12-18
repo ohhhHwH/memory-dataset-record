@@ -3,9 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 import math
 from types import SimpleNamespace
 
-from ..control.guard import TRACK_MAX_V
+from ..control.guard import Obstructed, TRACK_MAX_V
+from ..motion import MOTION_MIN_DISTANCE_M
 from .controller import decision
 from .launch import EXPLORE_ALL, verified_motion
+from .search import XY_GOAL_TOLERANCE_M
 
 
 def arrived(pose, goal):
@@ -102,6 +104,49 @@ class LocalNavigation:
     def emit_plan(self, choice, pose):
         self.rt.emit("frontier_plan", step=self.steps, attempt=self.attempts, pose=pose, **choice)
 
+    def depart(self):
+        """One Nav2 staging goal. Never mark the discarded frontier visited or failed."""
+        from .planner import departure_distance
+
+        choice, _ = self.plan()
+        if not choice["action"] or not choice["frontiers"]:
+            print("GO2_DEPARTURE no_target", choice["reason"], flush=True)
+            return
+        slam = self.rt.slam
+        revision = self.rt.map_recoveries
+        x, y, yaw = pose = slam.pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        res = slam.grid.info.resolution
+        distance = departure_distance(slam.grid, pose)
+        print("GO2_DEPARTURE available_m", round(distance, 3), flush=True)
+        # NavFn may bend around an inflated cell even for a straight goal.
+        # Try the next nearer cell before abandoning this approach.
+        while distance >= XY_GOAL_TOLERANCE_M + MOTION_MIN_DISTANCE_M:
+            goal = [x+distance*c, y+distance*s]
+            length = self.nav.path_length([*goal, yaw])
+            if length is None or revision != self.rt.map_recoveries:
+                print("GO2_DEPARTURE stale_plan", flush=True)
+                return
+            offset = max((abs(c*(b-y)-s*(a-x)) for a, b in self.nav.path), default=math.inf)
+            if math.isfinite(length) and length <= distance+res and offset <= res:
+                break
+            print("GO2_DEPARTURE retry", distance, length, offset, flush=True)
+            distance -= res
+        else:
+            print("GO2_DEPARTURE no_straight_route", flush=True)
+            return
+        if self.review_motion(pose) or revision != self.rt.map_recoveries:
+            print("GO2_DEPARTURE changed_pose", flush=True)
+            return
+        try:
+            slam.check_clearance("forward")
+            slam.check_sweep(self.nav.max_speed, 0.)
+        except Obstructed as exc:
+            print("GO2_DEPARTURE blocked", exc, flush=True)
+            return
+        self.navigate(dict(action="navigate", reason="departure", goal=goal, goal_yaw=yaw,
+                           path_m=length, area_m2=choice["area_m2"], frontiers=choice["frontiers"]))
+
     def navigate(self, choice):
         pose = self.rt.slam.pose
         self.emit_plan(choice, pose)
@@ -133,6 +178,8 @@ def navigate_frontiers(runtime, nav, driver):
     runtime.wait(runtime.args.observe)
     with ThreadPoolExecutor(max_workers=1) as pool:
         adapter = LocalNavigation(runtime, nav, driver, pool)
+        if getattr(runtime.args, "initial_forward", False):
+            adapter.depart()
         choice = search.explore(adapter)
     if adapter.steps and not search.reached and choice["reason"] == "no_frontiers":
         choice["reason"] = "scan_exhausted"

@@ -9,7 +9,8 @@ import tempfile
 import time
 
 from ..control.camera import StaleCamera
-from ..control.guard import TRACK_ACCEL_V, TRACK_ACCEL_W, TRACK_MAX_V, TRACK_MAX_W, MotionPause, Obstructed
+from ..control.guard import (TRACK_ACCEL_V, TRACK_ACCEL_W, TRACK_MAX_V, TRACK_MAX_W,
+                             MotionPause, Obstructed, padded_footprint)
 from ..control.state import StaleCloud
 from .slam import StaleMap
 
@@ -90,6 +91,7 @@ def parameters(folder, ns, max_speed):
     if not 0 < max_speed <= TRACK_MAX_V:
         raise ValueError("探索速度上限无效")
     config = yaml.safe_load((folder/"nav2.yaml").read_text().replace("__NS__", ns)
+                            .replace("__PADDED_FOOTPRINT__", json.dumps(padded_footprint()))
                             .replace("__TREE__", str(folder/"navigate.xml")))
     follower = config[ns]["controller_server"]["ros__parameters"]["FollowPath"]
     follower["desired_linear_vel"] = max_speed

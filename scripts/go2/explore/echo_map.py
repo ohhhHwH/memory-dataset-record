@@ -95,7 +95,7 @@ class Echoes:
                 np.all((t >= 0) & (t < .1)) and t[-1] > t[0]):
             self.legs.samples = slam.legs.samples.copy()
             times = anchor[1] + (stamp-anchor[0])*1e-9 + t.astype(float)
-            leg[list(self.legs.classify_xyz(xyz, times=times))] = True
+            leg[list(self.legs.classify_xyz(xyz, times=times, utlidar=True))] = True
         # Include the additional mapping footprint in the green layer, but
         # count it separately from returns matching the smaller fixed body.
         envelope = visible & map_body_mask(xyz) & ~(body | mounts | leg)

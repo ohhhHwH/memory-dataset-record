@@ -213,6 +213,7 @@ class Monitor:
 
     def summary(self):
         return dict(floor_pairs=self.floor.count if self.floor else 0, leg_returns=self.legs.count,
+                    thigh_occlusions=self.legs.occluded_count,
                     body_returns=self.self_filter.body_count, accessory_returns=self.self_filter.accessory_count,
                     mode=self.sport.mode, marker=self.sport.error_code,
                     height_m=round(self.sport.body_height, 3), battery_pct=self.low.bms_state.soc,

@@ -93,13 +93,14 @@ class SelfFilter:
 
 
 class LegFilter:
-    """Match returns to live thigh, calf and foot positions outside the trunk."""
+    """Match endpoints and occluded UTLidar rays to the measured leg pose."""
 
     def __init__(self):
         self.samples = deque(maxlen=128)
         self.tick = None
         self.anchor = None
         self.count = 0
+        self.occluded_count = 0
 
     def note_odom(self, odom):
         # Cloud and odometry stamps share the robot clock. LowState.tick
@@ -153,9 +154,13 @@ class LegFilter:
         # Packets can arrive slightly out of order. Match each time directly.
         if not (np.all((offsets >= 0.) & (offsets < .1)) and offsets[-1] > offsets[0]):
             return set()
-        return self.classify_xyz(xyz, times=start+offsets.astype(float))
+        # The ray origin below was measured on the GO2's cloud_base stream.
+        # Other sensors (in particular MID-360) have a different viewpoint.
+        utlidar = (cloud.header.frame_id == "base_link" and cloud.point_step == 32
+                   and field.offset == 24 and not cloud.is_bigendian)
+        return self.classify_xyz(xyz, times=start+offsets.astype(float), utlidar=utlidar)
 
-    def classify_xyz(self, xyz, *, times=None):
+    def classify_xyz(self, xyz, *, times=None, utlidar=False):
         if not self.samples or time.monotonic() - self.samples[-1][0] > .08:
             return set()
         import numpy as np
@@ -165,6 +170,7 @@ class LegFilter:
                                  & (z > -.21) & (z < .05))
         if not len(indices):
             return set()
+        bracket = None
         if times is None:
             q = np.broadcast_to(self.samples[-1][1], (len(indices), 12))
         else:
@@ -180,7 +186,14 @@ class LegFilter:
             if not matched.any():
                 return set()
             indices = indices[matched]
-            q = np.asarray(angles)[nearest[matched]]
+            angles = np.asarray(angles)
+            q = angles[nearest[matched]]
+            if utlidar:
+                # Never extrapolate a limb shadow into blind space. Require two
+                # fresh samples on either side of this beam, even at stance.
+                valid = ((stamps[left] <= t) & (t <= stamps[right]) & (left != right)
+                         & (stamps[right]-stamps[left] <= .012))
+                bracket = valid[matched], angles[left[matched]], angles[right[matched]]
         points = xyz[indices]
         reject = np.zeros(len(points), dtype=bool)
         # Unitree GO2 URDF, SDK motor order FR FL RR RL. Hip rotates around
@@ -211,5 +224,51 @@ class LegFilter:
                         reject |= (abs(axial) <= half) & (across**2+ly**2 <= r*r)
                 start = start + length*unit
             reject |= np.sum((points-start)**2, axis=1) <= .022**2
+        if bracket is not None:
+            valid, before, after = bracket
+            # A reflection can end well outside the leg even though its
+            # direct line of sight runs through the thigh. Require both
+            # poses to occlude the same ray through the same solid part.
+            check = np.flatnonzero(valid & ~reject & (points[:, 0] < LIDAR_X) & (points[:, 2] < 0))
+            if len(check):
+                for i in (0, 1):
+                    shadow = (_thigh_shadow(points[check], before[check], i)
+                              & _thigh_shadow(points[check], after[check], i))
+                    reject[check[shadow]] = True
+                self.occluded_count += int(reject[check].sum())
         self.count += int(reject.sum())
         return set(indices[reject].tolist())
+
+
+def _thigh_shadow(points, joints, leg):
+    """Intersect UTLidar segments with the interior of the URDF front thigh.
+
+    Express both ends in the rotating thigh frame, then clip the finite
+    segment against each slab. Inset the 34 x 24.5 x 213 mm box by 3 mm
+    and require 5 mm of interior travel to preserve grazing measurements.
+    The discarded ray supplies neither an obstacle nor free-space evidence.
+    """
+    import numpy as np
+
+    side = -1 if leg == 0 else 1
+    hip, thigh = joints[:, 3*leg:3*leg+2].T
+    c, s = np.cos(hip), np.sin(hip)
+    a, b = np.cos(thigh), np.sin(thigh)
+
+    def local(x, y, z):
+        x = x-.1934
+        y = y-side*.0465
+        up = c*z-s*y
+        return np.column_stack((a*x-b*up, c*y+s*z-side*.0955, -b*x-a*up))
+
+    origin = local(LIDAR_X, 0., 0.)
+    ray = local(*points.T)-origin
+    lo = np.array([-.014, -.00925, .003])-origin
+    hi = np.array([.014, .00925, .210])-origin
+    parallel = np.abs(ray) < 1e-9
+    outside = (parallel & ((lo > 0) | (hi < 0))).any(axis=1)
+    direction = np.where(parallel, 1., ray)
+    start, end = lo/direction, hi/direction
+    enter = np.maximum(0., np.where(parallel, -np.inf, np.minimum(start, end)).max(axis=1))
+    leave = np.minimum(1., np.where(parallel, np.inf, np.maximum(start, end)).min(axis=1))
+    return ~outside & ((leave-enter)*np.linalg.norm(ray, axis=1) >= .005)

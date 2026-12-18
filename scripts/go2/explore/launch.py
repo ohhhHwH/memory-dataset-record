@@ -82,8 +82,11 @@ def add_options(parser):
     mode = group.add_mutually_exclusive_group()
     mode.add_argument("--explore-steps", type=int, help="最多执行几段短动作，默认 0，仅观察")
     mode.add_argument("--explore-all", action="store_true", help="用 Nav2 跟踪前沿目标并录制导出。未加 --confirm-clear 时只做起点规划")
-    group.add_argument("--initial-sweep", action="store_true",
+    start = group.add_mutually_exclusive_group()
+    start.add_argument("--initial-sweep", action="store_true",
                        help="移动探索开场先用 Nav2 分四段原地环扫，再按新地图选择前沿")
+    start.add_argument("--initial-forward", action="store_true",
+                       help="狭窄起点先用 Nav2 在已知空地直行起步，停车后按新地图选择前沿")
     group.add_argument("--validate-dataset", action="store_true", help="全程探索导出后另行校验数据集，默认跳过")
     group.add_argument("--explore-strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy",
                        help="全程选点策略，默认使用 Robonix 贪心前沿")
@@ -94,6 +97,8 @@ def add_options(parser):
 
 
 def check_options(args):
+    if getattr(args, "initial_forward", False) and not (args.explore_all and args.confirm_clear):
+        raise ValueError("--initial-forward 需要 --explore-all 和 --confirm-clear")
     if getattr(args, "initial_sweep", False) and not (args.explore_all and args.confirm_clear):
         raise ValueError("--initial-sweep 需要 --explore-all 和 --confirm-clear")
     if getattr(args, "explore_max_speed", None) is not None and (
@@ -158,6 +163,8 @@ class Mapping:
             self.command.append("--confirm-clear")
         if getattr(args, "initial_sweep", False):
             self.command.append("--initial-sweep")
+        if getattr(args, "initial_forward", False):
+            self.command.append("--initial-forward")
         self.source = None
         self.compressed_topic = None
         self.mid360 = getattr(args, "mid360_transform", None)

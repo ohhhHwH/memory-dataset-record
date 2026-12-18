@@ -192,7 +192,8 @@ class Runtime:
                   unconfirmed_map_hits=self.slam.unconfirmed_map_hits,
                   body_returns=self.slam.self_filter.body_count,
                   accessory_returns=self.slam.self_filter.accessory_count,
-                  leg_returns=self.slam.legs.count, floor_pairs=self.slam.floor.count if self.slam.floor else 0)
+                  leg_returns=self.slam.legs.count, thigh_occlusions=self.slam.legs.occluded_count,
+                  floor_pairs=self.slam.floor.count if self.slam.floor else 0)
         self.wait(.25)
 
     def run(self):
@@ -249,7 +250,9 @@ def main():
     parser.add_argument("--initial-pose", nargs=3, type=float)
     parser.add_argument("--generation", type=int, required=True)
     parser.add_argument("--steps", type=int, required=True)
-    parser.add_argument("--initial-sweep", action="store_true")
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument("--initial-sweep", action="store_true")
+    start.add_argument("--initial-forward", action="store_true")
     parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
     parser.add_argument("--max-speed", type=float, default=TRACK_MAX_V)
     parser.add_argument("--timeout", type=int, required=True)
@@ -259,6 +262,7 @@ def main():
     parser.add_argument("--mid360-fd", type=int)
     args = parser.parse_args()
     if (not 0 < args.max_speed <= TRACK_MAX_V or not EXPLORE_ALL <= args.steps <= 50
+            or (args.initial_forward and (args.steps != EXPLORE_ALL or not args.confirm_clear))
             or (args.steps != EXPLORE_ALL and bool(args.steps) != args.confirm_clear)
             or (args.stop_fd is not None) != args.confirm_clear
             or args.parent != os.getppid() or args.timeout < (0 if args.steps == EXPLORE_ALL else 1)):
