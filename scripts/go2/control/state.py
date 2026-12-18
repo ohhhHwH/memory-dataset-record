@@ -25,7 +25,7 @@ class StaleCloud(StaleFeedback):
 
 
 class Monitor:
-    def __init__(self, node, deploy, stop_only=False, operator_clear=False):
+    def __init__(self, node, deploy, stop_only=False, operator_clear=False, *, tracking=False):
         import yaml
         from nav_msgs.msg import Odometry
         from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -55,7 +55,10 @@ class Monitor:
         self.stop_count = 0
         self.interference = False
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-        node.create_subscription(Odometry, "/utlidar/robot_odom", self.odom, qos)
+        # At 150 Hz several samples can arrive during one cloud callback.
+        # Keep the bracketing samples for the post-stop velocity check.
+        odom_qos = QoSProfile(depth=8, reliability=ReliabilityPolicy.BEST_EFFORT) if tracking else qos
+        node.create_subscription(Odometry, "/utlidar/robot_odom", self.odom, odom_qos)
         node.create_subscription(Request, "/api/sport/request", self.request, 16)
         if not stop_only:
             profile = yaml.safe_load((deploy / "robonix_manifest.console.yaml").read_text())

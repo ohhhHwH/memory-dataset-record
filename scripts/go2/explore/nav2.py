@@ -21,11 +21,11 @@ SERVERS = (("nav2_planner", "planner_server"), ("nav2_controller", "controller_s
 
 def preload_types():
     """Load native ROS types before the SLAM executor starts timing sensor pairs."""
-    from nav2_msgs.action import ComputePathToPose, NavigateToPose
+    from nav2_msgs.action import ComputePathToPose, NavigateToPose, Spin
     from rclpy.type_support import check_for_type_support
     from std_srvs.srv import Trigger
 
-    for interface in (ComputePathToPose, NavigateToPose, Trigger):
+    for interface in (ComputePathToPose, NavigateToPose, Spin, Trigger):
         check_for_type_support(interface)
 
 
@@ -33,9 +33,10 @@ def check_install():
     """Resolve binaries and plugins without launching any ROS nodes."""
     try:
         from ament_index_python.packages import get_package_prefix
-        from nav2_msgs.action import NavigateToPose
+        from nav2_msgs.action import NavigateToPose, Spin
 
         NavigateToPose.Goal()
+        Spin.Goal()
         for package, name in SERVERS:
             program = Path(get_package_prefix(package)) / "lib" / package / name
             if not program.is_file():
@@ -117,12 +118,14 @@ def _stop(processes):
 
 @contextmanager
 def launch_nav2(runtime):
+    import rclpy
     import yaml
     from ament_index_python.packages import get_package_prefix
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import OccupancyGrid
-    from nav2_msgs.action import ComputePathToPose, NavigateToPose
+    from nav2_msgs.action import ComputePathToPose, NavigateToPose, Spin
     from rclpy.action import ActionClient
+    from rclpy.executors import SingleThreadedExecutor
     from std_srvs.srv import Trigger
 
     node, ns = runtime.node, runtime.slam.namespace
@@ -135,11 +138,12 @@ def launch_nav2(runtime):
         processes = []
         stack.callback(_stop, processes)
         topic = ns + "/tracking_velocity"
-        if node.count_publishers(topic):
+        turn_topic = ns + "/spin_velocity"
+        if node.count_publishers(topic) or node.count_publishers(turn_topic):
             raise RuntimeError("私有导航速度话题已占用")
         for package, name in SERVERS:
             program = Path(get_package_prefix(package)) / "lib" / package / name
-            output = topic if name == "controller_server" else ns + "/unused_velocity"
+            output = {"controller_server": topic, "behavior_server": turn_topic}.get(name, ns + "/unused_velocity")
             args = [str(program), "--ros-args", "--params-file", str(params),
                     "-r", "__ns:=" + ns, "-r", "/tf:=" + ns + "/tf",
                     "-r", "/tf_static:=" + ns + "/tf_static",
@@ -149,12 +153,25 @@ def launch_nav2(runtime):
         client = ActionClient(node, NavigateToPose, ns + "/navigate_to_pose")
         stack.callback(client.destroy)
         nav = Navigator(runtime, client, processes, topic)
+        spin = ActionClient(node, Spin, ns + "/spin")
+        stack.callback(spin.destroy)
+        nav.spinner = Navigator(runtime, spin, processes, turn_topic, rotating=True)
+        # The sensor executor can have dozens of ready callbacks per scan.
+        # Give depth-one velocity subscriptions a separate, non-blocking poll
+        # on the same thread. Only _follow may consume or forward a command.
+        commands = rclpy.create_node("velocity_receiver", namespace=ns, context=node.context,
+                                     start_parameter_services=False, enable_rosout=False)
+        stack.callback(commands.destroy_node)
+        executor = SingleThreadedExecutor(context=node.context)
+        stack.callback(executor.shutdown)
+        executor.add_node(commands)
+        nav.velocity_executor = nav.spinner.velocity_executor = executor
+        commands.create_subscription(Twist, turn_topic, nav.spinner.receive, 1)
         follower = yaml.safe_load(params.read_text())[ns]["controller_server"]["ros__parameters"]["FollowPath"]
         nav.alignment = follower["lookahead_dist"], follower["rotate_to_heading_min_angle"]
         nav.planner = ActionClient(node, ComputePathToPose, ns + "/compute_path_to_pose")
         stack.callback(nav.planner.destroy)
-        sub = node.create_subscription(Twist, topic, nav.receive, 1)
-        stack.callback(node.destroy_subscription, sub)
+        commands.create_subscription(Twist, topic, nav.receive, 1)
         costs = node.create_subscription(OccupancyGrid, ns + "/global_costmap/costmap",
                                          nav.receive_costmap, 1)
         stack.callback(node.destroy_subscription, costs)
@@ -163,17 +180,22 @@ def launch_nav2(runtime):
         deadline = time.monotonic() + 24
         while time.monotonic() < deadline:
             nav.tick()
-            if active.service_is_ready() and client.server_is_ready() and node.count_publishers(topic):
+            if (active.service_is_ready() and client.server_is_ready() and node.count_publishers(topic)
+                    and spin.server_is_ready() and node.count_publishers(turn_topic) >= 2):
                 if nav.wait(active.call_async(Trigger.Request()), 3.).success:
                     nav.publisher = nav.publisher_id()
+                    nav.spinner.publisher = nav.spinner.publisher_id()
                     yield nav
                     return
         raise RuntimeError("Nav2 未就绪，请检查依赖、TF、地图和生命周期")
 
 
 class Navigator:
-    def __init__(self, runtime, client, processes, topic):
+    def __init__(self, runtime, client, processes, topic, *, rotating=False):
         self.rt, self.client, self.processes, self.topic = runtime, client, processes, topic
+        self.rotating = rotating
+        self.spinner = None
+        self.velocity_executor = None
         self.pending = self.publisher = None
         self.enabled = False
         self.costmap = None
@@ -232,6 +254,8 @@ class Navigator:
         return sum(math.dist(a, b) for a, b in zip(points, points[1:])) if points else math.inf
 
     def receive_costmap(self, grid):
+        if self.spinner is not None:
+            self.spinner.receive_costmap(grid)
         info = grid.info
         if (grid.header.frame_id == "map" and info.width and info.height and info.resolution > 0
                 and info.width*info.height == len(grid.data)):
@@ -258,6 +282,15 @@ class Navigator:
 
     def publisher_id(self):
         endpoints = self.rt.node.get_publishers_info_by_topic(self.topic)
+        if self.rotating:
+            # Humble creates one publisher per TimedBehavior (Wait and Spin).
+            # Both must belong to our private server and remain unchanged.
+            gids = frozenset(bytes(e.endpoint_gid) for e in endpoints)
+            if (len(endpoints) != 2 or len(gids) != 2 or
+                    any(e.node_name != "behavior_server" or e.node_namespace != self.rt.slam.namespace
+                        for e in endpoints)):
+                raise RuntimeError("原地旋转速度来源异常")
+            return gids
         if (len(endpoints) != 1 or endpoints[0].node_name != "controller_server"
                 or endpoints[0].node_namespace != self.rt.slam.namespace):
             raise RuntimeError("私有速度发布者缺失或非独占")
@@ -265,6 +298,8 @@ class Navigator:
 
     def receive(self, msg):
         if self.enabled:
+            if self.rotating and msg.linear.x != 0.:
+                raise RuntimeError("Spin 请求了非零平移")
             self.pending = (time.monotonic(), velocity(msg, self.max_speed),
                             (msg.linear.x, msg.angular.z))
 
@@ -286,6 +321,11 @@ class Navigator:
     def _follow(self, stream, result, deadline, goal):
         from action_msgs.msg import GoalStatus
 
+        # Drain both depth-one queues with reception disabled. A previous
+        # goal's last packet can never be used to start a new leg.
+        if self.velocity_executor:
+            for _ in range(2):
+                self.velocity_executor.spin_once(timeout_sec=0.)
         self.pending = None
         self.enabled = True
         first_by = time.monotonic() + 3.
@@ -296,6 +336,8 @@ class Navigator:
                 self.tick()
                 if result.done():
                     break
+                if self.velocity_executor:
+                    self.velocity_executor.spin_once(timeout_sec=0.)
                 if self.lethal(goal):
                     return "blocked", "新代价地图已将目标标为障碍"
                 now = time.monotonic()
@@ -306,7 +348,7 @@ class Navigator:
                 # carry a nonzero command across the SDK watchdog.
                 if last is not None:
                     if now-last > .18 and previous != (0., 0.):
-                        raise RuntimeError("Nav2 速度流中断")
+                        return "relocalized", "Nav2 速度接收超时，停车后重新规划"
                     if now-last > 3.:
                         return "timeout", "Nav2 恢复后未重新下发速度"
                 if self.pending:
@@ -338,7 +380,7 @@ class Navigator:
                         entry["hold"] = stream.waiting_reason
                 except Obstructed as exc:
                     entry["error"] = str(exc)
-                    if isinstance(exc, MotionPause) and not self.feedback_retry:
+                    if isinstance(exc, MotionPause) and (self.rotating or not self.feedback_retry):
                         # The driver still has to confirm a stopped, healthy
                         # chassis. Replan once without blacklisting this target.
                         self.feedback_retry = True
@@ -378,12 +420,6 @@ class Navigator:
         """Arm the supervised stream first. Stop locally before waiting for cancellation."""
         from action_msgs.msg import GoalStatus
         from nav2_msgs.action import NavigateToPose
-
-        req = NavigateToPose.Goal()
-        req.pose.header.frame_id = "map"
-        p, q = req.pose.pose.position, req.pose.pose.orientation
-        p.x, p.y = goal[:2]
-        q.z, q.w = math.sin(goal[2]/2), math.cos(goal[2]/2)
         result = None
         camera_gap = False
         revision = getattr(self.rt, "map_recoveries", 0)
@@ -394,7 +430,18 @@ class Navigator:
                 if revision != getattr(self.rt, "map_recoveries", 0):
                     outcome, detail = "relocalized", "准备期间恢复建图，重新选点"
                 else:
-                    req.pose.header.stamp = self.rt.node.get_clock().now().to_msg()
+                    if self.rotating:
+                        from nav2_msgs.action import Spin
+                        req = Spin.Goal()
+                        req.target_yaw = math.remainder(goal[2]-self.rt.slam.pose[2], math.tau)
+                        req.time_allowance.sec = math.ceil(timeout)
+                    else:
+                        req = NavigateToPose.Goal()
+                        req.pose.header.frame_id = "map"
+                        p, q = req.pose.pose.position, req.pose.pose.orientation
+                        p.x, p.y = goal[:2]
+                        q.z, q.w = math.sin(goal[2]/2), math.cos(goal[2]/2)
+                        req.pose.header.stamp = self.rt.node.get_clock().now().to_msg()
                     handle = self.wait(self.client.send_goal_async(req), 1.)
                     if not handle.accepted:
                         raise RuntimeError("Nav2 拒绝接收目标")
@@ -418,6 +465,12 @@ class Navigator:
         # starts the next action at zero with a new controller sample.
         if hasattr(driver, "after_stop"):
             driver.after_stop(interrupted=camera_gap)
+        # Verified isolated peaks with real progress are recoverable even
+        # when two consecutive legs encounter them. A sustained excursion
+        # raises in driver.stream() and can never reach this branch.
+        if (stream.receipt.get("verified_velocity_peak")
+                and (stream.receipt["peak_displacement_m"] >= .04 or stream.receipt["peak_yaw_rad"] >= .035)):
+            outcome = "relocalized"
         if outcome != "relocalized":
             self.feedback_retry = False
         return dict(stream.receipt, outcome=outcome, detail=detail)

@@ -144,8 +144,16 @@ __NS__:
       global_frame: odom
       robot_base_frame: base_link
       transform_tolerance: 0.30
-      cycle_frequency: 5.0
-      behavior_plugins: [wait]
+      cycle_frequency: 20.0
+      costmap_topic: local_costmap/costmap_raw
+      footprint_topic: local_costmap/published_footprint
+      simulate_ahead_time: 2.0
+      max_rotational_vel: 0.22
+      min_rotational_vel: 0.13
+      rotational_acc_lim: 0.8
+      behavior_plugins: [wait, spin]
+      spin:
+        plugin: nav2_behaviors/Spin
       wait:
         plugin: nav2_behaviors/Wait
 

@@ -296,6 +296,17 @@ def generate_manifest(output_dir: str, map_id: str, session_id: str, processing_
             manifest["session_dir"] = session_id
         if metadata.get("init_map"):
             manifest.update(init_map=metadata["init_map"], map_snapshot=metadata["map_snapshot"], map_pose=map_pose)
+            if __package__:
+                from .go2.explore.distance import write_distance
+            else:
+                from go2.explore.distance import write_distance
+            manifest["mapping_valid"] = False
+            if not processing_exit and map_pose and (Path(output_dir) / "odometry.csv").is_file():
+                distance = write_distance(Path(output_dir), metadata)
+                manifest["mapping_distance"] = distance
+                manifest["mapping_valid"] = distance["distance_valid"] and metadata["init_map"]["status"] == "PASS"
+                print(f"建图距离复核 {distance['distance_m']:.3f} m，"
+                      f"要求至少 {distance['minimum_m']:.1f} m，建图有效 {manifest['mapping_valid']}")
         manifest["processing_status"] = "incomplete" if processing_exit else "complete"
         if motion_displacement is not None:
             manifest["max_planar_displacement_m"] = motion_displacement
@@ -421,7 +432,8 @@ def _process_one(label: str, bag_dir: str, output_dir: str, map_id: str, args) -
             print(f"  ✗ 无法组装建图存档: {exc}", file=sys.stderr)
             return 1
     if is_go2:
-        for name in ("meta.yaml", "route.yaml", "recording_events.jsonl", "control_events.jsonl"):
+        for name in ("meta.yaml", "route.yaml", "recording_events.jsonl", "control_events.jsonl",
+                     "navigation_commands.jsonl"):
             source, destination = Path(bag_dir) / name, Path(output_dir) / name
             if source.is_file() and source.resolve() != destination.resolve():
                 shutil.copy2(source, destination)

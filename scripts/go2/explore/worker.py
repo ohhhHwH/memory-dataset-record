@@ -190,6 +190,8 @@ class Runtime:
                   mid360_points=self.slam.mid360.samples if self.slam.mid360 else 0,
                   map_self_hits=self.slam.map_self_hits,
                   unconfirmed_map_hits=self.slam.unconfirmed_map_hits,
+                  isolated_candidates=self.slam.isolated_candidates,
+                  isolated_cleared=self.slam.isolated_cleared,
                   body_returns=self.slam.self_filter.body_count,
                   accessory_returns=self.slam.self_filter.accessory_count,
                   leg_returns=self.slam.legs.count, thigh_occlusions=self.slam.legs.occluded_count,
@@ -226,6 +228,7 @@ class Runtime:
                 self.search = Search(self.args.strategy, max_speed=self.args.max_speed)
             if self.args.steps == EXPLORE_ALL and self.args.confirm_clear:
                 self.slam.confirmed_odom = self.slam._odom
+                self.slam.verified_start_turn = getattr(self.args, "verified_start_turn", False)
                 from .mission import navigate_frontiers
                 from .nav2 import launch_nav2
                 from ..control.tracking import tracking_driver
@@ -252,6 +255,7 @@ def main():
     parser.add_argument("--steps", type=int, required=True)
     start = parser.add_mutually_exclusive_group()
     start.add_argument("--initial-sweep", action="store_true")
+    parser.add_argument("--verified-start-turn", action="store_true")
     start.add_argument("--initial-forward", action="store_true")
     parser.add_argument("--strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy")
     parser.add_argument("--max-speed", type=float, default=TRACK_MAX_V)

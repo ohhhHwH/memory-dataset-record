@@ -230,7 +230,7 @@ def turn_touches_obstacle(grid, pose, path, lookahead, threshold):
     return bool(np.any(gap <= MARGIN+res/math.sqrt(2)))
 
 
-def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, conflict=None):
+def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, conflict=None, verified_pivot=False):
     """Check the next 0.6 s of the padded footprint against the original grid.
 
     Fresh real rays can resolve unknown cells before the next map update.
@@ -283,7 +283,9 @@ def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, confl
         # The separate odometry drift check still applies to each command.
         corner = math.hypot(HALF_LENGTH, HALF_WIDTH)+MARGIN
         drift = math.hypot(px-cx, py-cy)
-        if v == 0 and w != 0 and drift+corner <= TURN_RADIUS_M:
+        from .search import XY_GOAL_TOLERANCE_M
+        if v == 0 and w != 0 and (drift+corner <= TURN_RADIUS_M
+                                   or (verified_pivot and drift < XY_GOAL_TOLERANCE_M)):
             check = occupied
         else:
             confirmed = np.hypot(dx+px-cx, dy+py-cy) <= TURN_RADIUS_M

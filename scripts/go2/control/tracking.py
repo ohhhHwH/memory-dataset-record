@@ -25,7 +25,7 @@ def tracking_driver(runtime):
         raise RuntimeError("连续跟踪缺少控制权、停车通道或现场确认")
     check_idle(inspect_graph(runtime.node))
     deploy = Path(os.getenv("GO2_DEPLOY_DIR", Path.home()/".local/share/robonix-console/deployments/default"))
-    monitor = Monitor(runtime.node, deploy)
+    monitor = Monitor(runtime.node, deploy, tracking=True)
     session = Session(monitor, runtime.tick, runtime.owner, runtime.stop_socket, onboard_interface())
     with ExitStack() as stack:
         # The short-action Session treats every stale frame as fatal, including
@@ -175,6 +175,9 @@ class TrackingDriver:
             if m.velocity_peak is not None:
                 trigger, samples = m.velocity_peak
                 m.velocity_peak = None
+                window = [(round((t-trigger)/1e6, 2), round(p.speed, 4), round(p.omega, 4))
+                          for t, p in samples if abs(t-trigger) <= 100_000_000]
+                print("GO2_ODOM_PEAK_WINDOW ms,v,w", window, flush=True)
                 if not isolated_velocity_peak(samples, trigger):
                     raise RuntimeError(f"里程计越界持续、位移不符或采样不足，禁止重试。{stream.feedback_fault}")
                 print("GO2_ODOM_PEAK_STOPPED", stream.feedback_fault, flush=True)
@@ -183,6 +186,7 @@ class TrackingDriver:
                                   onboard_avoidance_off_at_start=True,
                                   move_seen=m.move_seen, commands=stream.commands,
                                   coverage_stops=stream.coverage_stops,
+                                  verified_velocity_peak=bool(stream.feedback_fault),
                                   peak_command_m_s=stream.peak_v, peak_command_rad_s=stream.peak_w,
                                   peak_displacement_m=stream.peak_distance, peak_yaw_rad=stream.peak_yaw,
                                   delta_xy_m_yaw_rad=list(stream.initial.delta(m.pose)))

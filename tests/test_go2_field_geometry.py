@@ -54,3 +54,27 @@ class FieldGeometry(unittest.TestCase):
                     # The same blind sector without the checked start stays unknown.
                     self.assertFalse(sweep_clear(grid, r["pose"], *r["cmd"]))
                 self.assertEqual(grid.data, data)
+
+    def test_rear_and_pivot_against_recorded_map_cells(self):
+        from scripts.go2.explore.planner import sweep_clear
+        from scripts.go2.explore.rear import MIN_COVERAGE, sector_coverage
+
+        path = Path(__file__).parent / "fixtures/go2_20261218_pivots.json"
+        for r in json.loads(path.read_text()):
+            with self.subTest(stamp_ns=r["stamp_ns"]):
+                x, y = r["origin"]
+                info = NS(origin=NS(position=NS(x=x, y=y)), resolution=r["resolution"],
+                          width=len(r["cells"][0]), height=len(r["cells"]))
+                data = bytes({"?": 255, "#": 100, ".": 0}[c] for row in r["cells"] for c in row)
+                grid = NS(info=info, data=data)
+                self.assertAlmostEqual(sector_coverage(grid, r["start"]), r["rear"])
+                self.assertLess(r["rear"], MIN_COVERAGE)
+                conflict = {}
+                self.assertFalse(sweep_clear(grid, r["pose"], *r["cmd"], confirmed_origin=r["start"],
+                                             conflict=conflict))
+                occupied = r["session"] == 7
+                self.assertEqual(conflict["kind"], "occupied" if occupied else "unknown")
+                clear = sweep_clear(grid, r["pose"], *r["cmd"], confirmed_origin=r["start"],
+                                    verified_pivot=True)
+                self.assertEqual(clear, not occupied)
+                self.assertEqual(grid.data, data)

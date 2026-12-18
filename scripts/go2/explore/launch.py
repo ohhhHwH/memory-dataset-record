@@ -87,6 +87,8 @@ def add_options(parser):
                        help="移动探索开场先用 Nav2 分四段原地环扫，再按新地图选择前沿")
     start.add_argument("--initial-forward", action="store_true",
                        help="狭窄起点先用 Nav2 在已知空地直行起步，停车后按新地图选择前沿")
+    group.add_argument("--verified-start-turn", action="store_true",
+                       help="现场已实测起点可整圈原地转向，仅为该处纯转向提供盲区依据")
     group.add_argument("--validate-dataset", action="store_true", help="全程探索导出后另行校验数据集，默认跳过")
     group.add_argument("--explore-strategy", choices=("frontier_greedy", "mrtsp"), default="frontier_greedy",
                        help="全程选点策略，默认使用 Robonix 贪心前沿")
@@ -97,6 +99,8 @@ def add_options(parser):
 
 
 def check_options(args):
+    if getattr(args, "verified_start_turn", False) and not (args.explore_all and args.confirm_clear):
+        raise ValueError("--verified-start-turn 仅适用于已授权的全程探索")
     if getattr(args, "initial_forward", False) and not (args.explore_all and args.confirm_clear):
         raise ValueError("--initial-forward 需要 --explore-all 和 --confirm-clear")
     if getattr(args, "initial_sweep", False) and not (args.explore_all and args.confirm_clear):
@@ -165,6 +169,8 @@ class Mapping:
             self.command.append("--initial-sweep")
         if getattr(args, "initial_forward", False):
             self.command.append("--initial-forward")
+        if getattr(args, "verified_start_turn", False):
+            self.command.append("--verified-start-turn")
         self.source = None
         self.compressed_topic = None
         self.mid360 = getattr(args, "mid360_transform", None)
@@ -328,10 +334,12 @@ def result(events, meta, steps):
                 reason=last["reason"], area_m2=last["area_m2"], frontiers=last["frontiers"])
 
 
-def verified_motion(reason, delta, pose, goal):
+def verified_motion(reason, delta, pose, goal, *, resumed=False):
     if reason == "sweep":
         expected = math.remainder(goal[2]-pose[2], math.tau)
-        return (abs(abs(expected)-math.pi/2) <= .25 and math.dist(pose[:2], goal[:2]) <= .18
+        minimum = .10 if resumed else math.pi/2-.25
+        return (minimum <= abs(expected) <= math.pi/2+.25 and math.dist(pose[:2], goal[:2]) <= .18
+                and delta[2]*expected > 0 and abs(delta[2]) >= .035
                 and abs(math.remainder(delta[2]-expected, math.tau)) <= .3)
     return math.hypot(*delta[:2]) >= .02
 
@@ -354,6 +362,12 @@ def _nav_result(events, meta, steps):
     for i in range(attempts):
         plan, leg = events[1+2*i:3+2*i]
         goal = [*plan["goal"], plan["goal_yaw"]]
+        continuing = plan.get("resume_of") is not None
+        if continuing and (not i or plan["resume_of"] != i or plan["reason"] != "sweep"
+                           or not plan.get("rear_scan") or not events[2*i-1].get("rear_scan")
+                           or plan["quarter"] != events[2*i-1]["quarter"]
+                           or events[2*i]["outcome"] != "relocalized"):
+            raise ValueError("补扫续转缺少对应的已停车转向段")
         if (plan["step"] != moved or plan["attempt"] != i or plan["action"] != "navigate"
                 or plan["reason"] not in ("departure", "frontier", "sweep") or leg["goal"] != goal
                 or (plan["reason"] == "frontier") != (plan.get("frontier") is not None)
@@ -372,7 +386,8 @@ def _nav_result(events, meta, steps):
             raise ValueError("导航段数或结果不符")
         if leg["outcome"] == "reached":
             if (not leg["move_seen"] or not arrived(leg["pose"], goal)
-                    or not verified_motion(plan["reason"], leg["delta_xy_m_yaw_rad"], plan["pose"], goal)):
+                    or not verified_motion(plan["reason"], leg["delta_xy_m_yaw_rad"], plan["pose"], goal,
+                                           resumed=continuing)):
                 raise ValueError("导航缺少到达目标的证据")
             reached += int(plan["reason"] == "frontier")
 

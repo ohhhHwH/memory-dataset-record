@@ -83,8 +83,9 @@ class Bridge(unittest.TestCase):
             nav.tick = tick
             with patch.object(nav2.time, "monotonic", side_effect=lambda: index*.10):
                 if moving:
-                    with self.assertRaisesRegex(RuntimeError, "速度流中断"):
-                        nav._follow(stream, result, 10., [0., 0., 0.])
+                    outcome, detail = nav._follow(stream, result, 10., [0., 0., 0.])
+                    self.assertEqual(outcome, "relocalized")
+                    self.assertIn("速度接收超时", detail)
                     stream.send.assert_called_once()
                 else:
                     self.assertEqual(nav._follow(stream, result, 10., [0., 0., 0.])[0], "reached")
@@ -477,6 +478,7 @@ class Mission(unittest.TestCase):
         self.rt.search = ExploreController(strategy="frontier_greedy", robot_radius_m=.30, mrtsp={})
         self.rt.review_motion.return_value = False
         self.nav.navigate.side_effect = self.navigate
+        self.nav.spinner.navigate.side_effect = self.navigate
         self.stop_ack = True
 
     def emit(self, event, **fields):
@@ -549,6 +551,8 @@ class Mission(unittest.TestCase):
         summary = self.execute()
         plans = [event for event in self.events if event["event"] == "frontier_plan"]
         self.assertTrue(plans[0]["initial_sweep"])
+        self.assertEqual(plans[0]["navigation_action"], "Spin")
+        self.nav.spinner.navigate.assert_called_once()
         self.assertEqual(plans[0]["reason"], "sweep")
         self.assertEqual(plans[0]["goal"], [0., 0.])
         self.assertAlmostEqual(plans[0]["goal_yaw"], math.pi/2)
@@ -578,7 +582,7 @@ class Mission(unittest.TestCase):
             return dict(start_ns=stamp, stop_ns=stamp+50, stopped=True, sdk_stop_ack=True, sdk_exit=0,
                         commands=150, move_seen=True, outcome="reached", delta_xy_m_yaw_rad=[0., 0., math.pi/2])
 
-        self.nav.navigate.side_effect = navigate
+        self.nav.spinner.navigate.side_effect = navigate
         with patch.object(mission, "decision", side_effect=[sweep, done]):
             mission.navigate_frontiers(self.rt, self.nav, self.driver)
         result = launch.result(self.events, self.meta, -1)

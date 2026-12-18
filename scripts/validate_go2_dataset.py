@@ -13,11 +13,13 @@ import yaml
 if __package__:
     from .go2.control.guard import AXES, PAIRS
     from .go2.explore import archive, launch as exploration
+    from .go2.explore.distance import mapping_distance
     from .go2.motion import Displacement, verify_result
     from .session_metadata import GO2_PLATFORM, MOTION_MIN_DISTANCE_M
 else:
     from go2.control.guard import AXES, PAIRS
     from go2.explore import archive, launch as exploration
+    from go2.explore.distance import mapping_distance
     from go2.motion import Displacement, verify_result
     from session_metadata import GO2_PLATFORM, MOTION_MIN_DISTANCE_M
 
@@ -446,6 +448,17 @@ def _check(root, report, require_motion, decode_media, require_round_trip):
     if "max_planar_displacement_m" in manifest:
         _require(math.isclose(manifest["max_planar_displacement_m"], tracker.maximum, abs_tol=1e-9),
                  "里程计位移与清单不符")
+    if "init_map" in report:
+        distance = mapping_distance(root, meta)
+        report["mapping_distance"] = distance
+        if "mapping_distance" in manifest:
+            _require(manifest["mapping_distance"] == distance, "建图距离与录包轨迹不一致")
+            _require(manifest.get("mapping_valid") is (distance["distance_valid"]
+                     and report["init_map"]["status"] == "PASS"), "建图有效性与录包不一致")
+        if not distance["distance_valid"]:
+            report["insufficient_mapping_distance"] = True
+            raise ValueError(f"无效建图，持续平移 {distance['distance_m']:.3f} m，"
+                             f"至少需要 {distance['minimum_m']:.1f} m 且有非旋转移动记录")
     if require_motion:
         _require(moved, f"窗内未测到持续至少 {MOTION_MIN_DISTANCE_M} m 的水平位移")
     if require_round_trip:
@@ -473,7 +486,7 @@ def validate_dataset(root: Path, *, require_motion=False, decode_media=False, re
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path, help="包含 dataset_manifest.yaml 的会话目录")
-    parser.add_argument("--require-motion", action="store_true", help="要求录制窗内连续 3 条里程计样本的水平位移均达 4 cm")
+    parser.add_argument("--require-motion", action="store_true", help="普通采集要求连续 3 条里程计位移达 4 cm，建图始终要求 10 m")
     parser.add_argument("--require-complete-exploration", action="store_true",
                         help="验收完整 Nav2 探索，核实前沿到达、持续平移、探索终态并解码媒体")
     parser.add_argument("--require-round-trip", action="store_true", help="验证 3 秒窗内先前进后倒退，各约 1.5 秒且至少 4 cm")

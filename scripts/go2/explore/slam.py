@@ -62,6 +62,25 @@ def cover(grid, bounds):
     return out
 
 
+def isolated_cells(grid):
+    """Find single occupied cells with no edge or diagonal neighbour."""
+    import numpy as np
+
+    info = grid.info
+    data = np.frombuffer(grid.data, dtype=np.int8).reshape(info.height, info.width)
+    rows, cols = np.nonzero(data > 0)
+    # No wrapping at row boundaries. A lone cell at the map boundary
+    # cannot be distinguished from a partially observed surface.
+    inner = (rows > 0) & (rows < info.height-1) & (cols > 0) & (cols < info.width-1)
+    rows, cols = rows[inner], cols[inner]
+    single = np.ones(len(rows), dtype=bool)
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr or dc:
+                single &= data[rows+dr, cols+dc] <= 0
+    return rows[single], cols[single]
+
+
 def _deskew(cloud, xyz, twist, offset_s):
     """Transform each return at cloud_stamp + time into the paired odometry frame."""
     import numpy as np
@@ -233,6 +252,7 @@ class Slam:
         self.resume, self.initial_pose = resume, initial_pose
         self._loading = resume is not None
         self.confirmed_odom = None
+        self.verified_start_turn = False
         self._bounds = None
         self.mid360 = None
         # Humble stamps map->odom at the last input scan plus transform_timeout.
@@ -246,6 +266,8 @@ class Slam:
         self._map_hits = deque(maxlen=48)  # 3 s of UTLidar scans at 16 Hz
         self.map_self_hits = 0
         self.unconfirmed_map_hits = 0
+        self.isolated_cleared = 0
+        self.isolated_candidates = 0
         self._near = deque(maxlen=10)
         self._recent = deque(maxlen=10)
         self.floor = floor_filter()
@@ -591,6 +613,7 @@ class Slam:
 
     def check_sweep(self, v, w):
         from .planner import sweep_clear
+        from .search import XY_GOAL_TOLERANCE_M
         if self._correction_fault:
             raise Obstructed(self._correction_fault)
         now = time.monotonic()
@@ -598,8 +621,15 @@ class Slam:
             if now-stamp <= .4:
                 check_arc(nearby, v, w)
         origin = self.map_pose(self.confirmed_odom)
+        # An on-site rotation check only covers a pivot at the start.
+        # Retire it permanently on departure. Never cover translation,
+        # occupied cells or live returns with this observation.
+        if self.verified_start_turn and (v or not origin or
+                math.dist(self.pose[:2], origin[:2]) >= XY_GOAL_TOLERANCE_M):
+            self.verified_start_turn = False
         conflict = {}
         if not sweep_clear(self.grid, self.pose, v, w, confirmed_origin=origin,
+                           verified_pivot=self.verified_start_turn,
                            observed=self._ray_coverage, conflict=conflict):
             detail = (f"格 ({conflict['col']},{conflict['row']}) 值 {conflict['value']}，"
                       f"base_link x={conflict['x']:.3f} y={conflict['y']:.3f}")
@@ -610,12 +640,13 @@ class Slam:
     def _observed(self, x, y, resolution):
         return bool(self._ray_coverage(x, y, resolution).all())
 
-    def _ray_coverage(self, x, y, resolution):
+    def _ray_coverage(self, x, y, resolution, *, clearing=False):
         """Only real rays crossing each unknown cell can cover a lagging grid."""
         import numpy as np
 
         now = time.monotonic()
-        seen = np.zeros(len(x), dtype=bool)
+        votes = np.zeros(len(x), dtype=np.int32)
+        hit = np.zeros(len(x), dtype=bool)
         for stamp, old, rays, _ in reversed(self._recent):
             if now-stamp > .25:
                 break
@@ -624,15 +655,42 @@ class Slam:
             a, b = dx+c*x-s*y-LIDAR_X, dy+s*x+c*y
             distance = np.hypot(a, b)
             beam = (np.arctan2(b, a)+math.pi)*(BEAMS/math.tau)
+            seen = np.zeros(len(x), dtype=bool)
             for offset in (0, -1, 1):
                 index = np.rint(beam).astype(int)+offset
                 reach = rays[index % BEAMS]
                 error = (abs(index-beam)+.5)*(math.tau/BEAMS)*distance
                 seen |= (np.isfinite(reach) & (reach > distance+resolution/math.sqrt(2))
                          & (error < resolution/2))
-            if seen.all():
+                if clearing:
+                    hit |= np.abs(reach-distance) <= resolution/math.sqrt(2)
+            votes += seen
+            if not clearing and votes.all():
                 break
-        return seen
+        return (votes >= 2) & ~hit if clearing else votes > 0
+
+    def _navigation_grid(self, grid):
+        """Clear isolated speckle only when different raw scans see through it."""
+        import numpy as np
+        from array import array
+
+        rows, cols = isolated_cells(grid)
+        self.isolated_candidates += len(rows)
+        if not len(rows):
+            return grid
+        x, y, yaw = self.pose
+        origin, res = grid.info.origin.position, grid.info.resolution
+        dx, dy = origin.x+(cols+.5)*res-x, origin.y+(rows+.5)*res-y
+        c, s = math.cos(yaw), math.sin(yaw)
+        clear = self._ray_coverage(c*dx+s*dy, c*dy-s*dx, res, clearing=True)
+        if not clear.any():
+            return grid
+        nav = copy(grid)
+        nav.data = array("b", grid.data)
+        cells = np.frombuffer(nav.data, dtype=np.int8).reshape(grid.info.height, grid.info.width)
+        cells[rows[clear], cols[clear]] = 0
+        self.isolated_cleared += int(clear.sum())
+        return nav
 
     @property
     def pose(self):
@@ -656,6 +714,7 @@ class Slam:
                 a, b, c, d = self._bounds or (x, y, x, y)
                 self._bounds = min(a, x-.5), min(b, y-.5), max(c, x+.5), max(d, y+.5)
                 grid = cover(grid, self._bounds)
+                grid = self._navigation_grid(grid)
             self.grid = grid
             if not self._moved():
                 self._grid_match_stamp = min(self._matched_stamp, timestamp(grid.header.stamp))

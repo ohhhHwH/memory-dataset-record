@@ -326,15 +326,19 @@ def _deliver_map(session: Path, map_id: str, *, validate=False) -> int:
         raise RuntimeError(f"拒绝覆盖已有数据集: {destination}")
     subprocess.run([sys.executable, str(PROJECT / "scripts/assemble_dataset.py"),
                     "--bag-dir", str(session), "--output", str(destination)], check=True)
+    meta = yaml.safe_load((session / "meta.yaml").read_text(encoding="utf-8"))
+    distance = json.loads((destination / "map_validity.json").read_text(encoding="utf-8"))
+    if distance["session_id"] != meta["session_id"]:
+        raise RuntimeError("建图位移与导出会话不符")
     if validate:
         check = subprocess.run([sys.executable, str(PROJECT / "scripts/validate_go2_dataset.py"),
                                 str(destination), "--decode-media"], text=True, stdout=subprocess.PIPE)
         report = json.loads(check.stdout)
         (destination / "validation.json").write_text(check.stdout, encoding="utf-8")
-        if check.returncode or not report["ok"]:
+        if (check.returncode or not report["ok"]) and not report.get("insufficient_mapping_distance"):
             raise RuntimeError(f"数据集校验失败: {report.get('error')}")
     else:
-        report = yaml.safe_load((session / "meta.yaml").read_text(encoding="utf-8"))
+        report = meta
     result = report["init_map"]
     if result["map_id"] != map_id or result["step_limit"] != exploration.EXPLORE_ALL:
         raise RuntimeError("本次导出与完整探索任务不符")
@@ -355,6 +359,16 @@ def _deliver_map(session: Path, map_id: str, *, validate=False) -> int:
                        commanded_legs=evidence["commanded_legs"], steps=evidence["translation_legs"],
                        verified_frontiers=evidence["verified_frontiers"],
                        max_planar_displacement_m=report["max_planar_displacement_m"])
+    summary.update(mapping_distance=distance, exploration_complete=complete,
+                   mapping_valid=complete and distance["distance_valid"])
+    if not distance["distance_valid"]:
+        complete = False
+        summary.update(status="INVALID", reason="insufficient_mapping_distance",
+                       exploration_reason=result["reason"])
+        if validate:
+            summary["dataset_validation"] = "failed"
+        print(f"无效建图，持续平移 {distance['distance_m']:.3f} m，"
+              f"至少需要 {distance['minimum_m']:.1f} m 且有非旋转移动记录", file=sys.stderr)
     (destination / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                              encoding="utf-8")
     print("GO2_RESULT " + json.dumps(summary, ensure_ascii=False))
@@ -364,7 +378,7 @@ def _deliver_map(session: Path, map_id: str, *, validate=False) -> int:
             progress += f"，尝试 {summary['attempts']} 次，到达前沿 {summary['goals_reached']} 个"
             if validate:
                 progress += f"，里程计确认平移 {summary['steps']} 段"
-        print(f"探索未完成，{progress}。仅导出局部地图和录制数据。原因 {result['reason']}", file=sys.stderr)
+        print(f"建图未通过，{progress}。保留地图和录制数据。原因 {summary['reason']}", file=sys.stderr)
         return 2
     return 0
 

@@ -34,23 +34,31 @@ class InitMapTest(unittest.TestCase):
             session = Path(tmp) / "session_001"
             session.mkdir()
             target = Path(tmp) / "datasets" / "room" / session.name
-            for status, expected in (("PASS", 0), ("BLOCKED", 2)):
+            for status, distance_ok, expected in (("PASS", True, 0), ("BLOCKED", True, 2), ("PASS", False, 2)):
                 result = dict(status=status, map_id="room", step_limit=-1, steps=2, attempts=2,
                               navigation="nav2", strategy="frontier_greedy", frontiers=0,
-                              goals_reached=int(not expected), reason="no_frontiers" if not expected else "unreachable")
+                              goals_reached=int(status == "PASS"),
+                              reason="no_frontiers" if status == "PASS" else "unreachable")
                 (session / "meta.yaml").write_text(json.dumps(dict(session_id="a", init_map=result)))
-                with patch.object(record_go2.subprocess, "run", side_effect=lambda *a, **kw: target.mkdir(
-                        parents=True)) as run, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                def assemble(*args, **kwargs):
+                    target.mkdir(parents=True)
+                    (target / "map_validity.json").write_text(json.dumps(dict(
+                        session_id="a", distance_valid=distance_ok, distance_m=10. if distance_ok else .55, minimum_m=10.)))
+                with patch.object(record_go2.subprocess, "run", side_effect=assemble) as run, \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(record_go2._deliver_map(session, "room"), expected)
                 run.assert_called_once()
                 self.assertEqual(Path(run.call_args.args[0][1]).name, "assemble_dataset.py")
                 summary = json.loads((target / "result.json").read_text())
-                self.assertEqual(summary["status"], "BLOCKED" if expected else "RECORDED")
+                self.assertEqual(summary["status"], ("BLOCKED" if expected else "RECORDED")
+                                 if distance_ok else "INVALID")
+                self.assertEqual(summary["mapping_valid"], not expected)
                 self.assertEqual(summary["commanded_legs"], 2)
                 self.assertIsNone(summary["steps"])
                 self.assertIsNone(summary["validation"])
                 self.assertFalse((target / "validation.json").exists())
                 (target / "result.json").unlink()
+                (target / "map_validity.json").unlink()
                 target.rmdir()
 
     def test_preflight_requires_sensor_health_but_does_not_prejudge_a_route(self):

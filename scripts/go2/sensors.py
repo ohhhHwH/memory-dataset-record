@@ -372,7 +372,8 @@ def _discover(args, stack: ExitStack, deploy: Path, scratch: Path, interface: st
                                     "generation": lifecycle.generation}
     if mapping and args.explore_all and args.confirm_clear:
         # The Nav2 servers only start after the bag opens. Keep these optional.
-        topics.update(nav_velocity=ns + "/tracking_velocity", nav_plan=ns + "/plan")
+        topics.update(raw_occupancy=ns + "/map", nav_velocity=ns + "/tracking_velocity", spin_velocity=ns + "/spin_velocity",
+                      nav_plan=ns + "/plan")
     return node, topics, required, frames[0]
 
 
