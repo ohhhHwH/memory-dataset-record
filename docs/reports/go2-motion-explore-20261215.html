@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GO2 程序运控、双雷达录制与 Explore 建图 | 测试报告</title>
+<style>
+:root{--fg:#16293b;--muted:#526779;--line:#d8e2e8;--paper:#fff;--green:#007363;--blue:#21568a;--amber:#91470c}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:74px}body{margin:0;background:#f0f4f5;color:var(--fg);font:16px/1.76 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif}main,header>div,nav>div,footer{width:min(1080px,94%);margin:auto}header{background:#112d43;color:#fff;border-top:6px solid #29baa6}header>div{padding:45px 12px 35px}h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(26px,4vw,42px);line-height:1.3;letter-spacing:.02em;margin:15px 0}header p{color:#d6e6ee;max-width:890px;font-size:17px}.eyebrow{color:#83e4d2;letter-spacing:.09em;font-size:13px;font-weight:700}a{color:var(--blue);text-underline-offset:3px;overflow-wrap:anywhere}nav{position:sticky;top:0;background:white;border-bottom:1px solid var(--line);z-index:1}nav>div{display:flex;overflow-x:auto;gap:24px;padding:12px}nav a{font-size:14px;white-space:nowrap;text-decoration:none;color:#234965;font-weight:600}nav a:hover{color:var(--green);text-decoration:underline}main{padding:22px 0 0}.stats,.pair,.flow{display:grid;gap:14px;grid-template-columns:repeat(4,1fr)}.stats>div,section{border:1px solid var(--line);background:white;border-radius:14px}.stats>div{padding:18px 20px;min-width:0}.stats b{display:block;font-size:clamp(22px,3vw,32px);line-height:1.3;font-variant-numeric:tabular-nums}.stats span,.note,small,figcaption,footer{font-size:14px;color:var(--muted)}.good{color:var(--green)}.warn{color:var(--amber)}section{padding:clamp(18px,3vw,34px);margin:20px 0}h2{font-size:clamp(21px,3vw,27px);letter-spacing:.01em;line-height:1.4;margin-bottom:18px}h2 i{font:700 15px ui-monospace,monospace;vertical-align:middle;color:var(--green);margin-right:12px}h3{font-size:18px;margin:20px 0 7px}p+p,p+pre,p+.table,figure{margin-top:12px}.table{overflow-x:auto;margin-bottom:14px}table{border-collapse:collapse;width:100%;font-size:15px;text-align:left}td,th{padding:12px;vertical-align:top;border-bottom:1px solid var(--line)}th{background:#edf3f6;color:#314c62}td:first-child{font-weight:600;min-width:114px}td:nth-child(2){min-width:95px}.mark{font-size:13px;border-radius:5px;padding:3px 8px;white-space:nowrap;font-weight:650}.pass{color:var(--green);background:#ddf6f0}.fail{color:var(--amber);background:#fff0db}.sim{background:#e6eefb;color:var(--blue)}.callout{padding:15px 17px;background:#e8f7f3;border-left:4px solid var(--green);margin:16px 0;border-radius:0 8px 8px 0}.caution{background:#fff6e8;border-color:#bd7528}code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}code{background:#edf2f6;padding:2px 4px;border-radius:4px}pre{background:#132d41;color:#eff7fa;padding:17px 19px;border-radius:9px;white-space:pre-wrap;line-height:1.65}pre code{background:none;padding:0;font-size:inherit}.pair{grid-template-columns:1.1fr 1fr;align-items:center}.pair>*,.flow>*{min-width:0}figure{border:1px solid var(--line);padding:14px;border-radius:10px}svg{width:100%;height:auto;display:block}figcaption{margin:6px 0 0}.flow{gap:8px;margin:15px 0}.flow>div{background:#edf4f7;border-top:3px solid #477ca1;padding:13px;border-radius:4px;font-size:14px}.flow b{display:block;color:var(--blue);font-size:16px}.steps{padding:0;list-style:none;counter-reset:steps}.steps li{position:relative;counter-increment:steps;padding:0 0 18px 45px;margin-bottom:17px;border-bottom:1px solid var(--line)}.steps li:last-child{border:0;padding-bottom:0}.steps li:before{content:counter(steps);position:absolute;left:0;top:2px;background:#155666;color:white;width:30px;text-align:center;line-height:30px;border-radius:50%;font-weight:bold}.steps b{display:block;font-size:17px}.accept{display:block;color:var(--green);font-size:15px;margin-top:5px}ul{padding-left:20px}li{margin-bottom:6px}footer{padding:0 8px 40px}details{margin-top:15px;border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer;color:var(--blue);font-weight:650}
+@media screen and (max-width:750px){.stats,.flow{grid-template-columns:1fr 1fr;gap:8px}.stats>div{padding:12px}.pair{display:block}td,th{padding:9px}table{font-size:14px}body{font-size:15px}header>div{padding:26px 6px}td:first-child{min-width:85px}.stats span{font-size:12px}.steps li{padding-left:37px}.eyebrow{letter-spacing:.02em;font-size:12px}nav>div{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:7px 0;text-align:center}nav a{font-size:13px}th{display:none}.table table,.table tbody,.table tr,.table td{display:block;width:100%;min-width:0}tr{padding:10px 0;border-bottom:1px solid var(--line)}td{border:0;padding:4px 0;overflow-wrap:anywhere}td:first-child{font-size:16px;color:var(--blue)}#why td:last-child:before,#arch td:last-child:before{content:"→ ";font-weight:bold;color:var(--green)}}
+@media print{body{background:white;font-size:10pt}main,header>div,footer{width:100%}nav{display:none}section{padding:10px 0;border:0}header{background:white;color:#18344a}header p,.eyebrow{color:#18344a}header>div{padding:10px 0}.stats b{font-size:18pt}tr,li,pre,figure,.flow,.callout{break-inside:avoid}h2,h3{break-after:avoid}table{font-size:9pt}.table{overflow:visible}pre{background:#edf3f5;color:#123}a{color:inherit}}
+</style>
+</head>
+<body>
+<header><div>
+<div class="eyebrow">UNITREE GO2　/　实机诊断与集成测试　·　<span style="white-space:nowrap">2026-12-15 北京时间</span></div>
+<h1>程序运控、双雷达录制与 Explore 建图</h1>
+<p>GO2 已站稳，六路传感器能出流。当前录制器等待外部运动，板载底盘服务未启动，程序没有向机械狗下发速度。本次未完成实机往返，也没有生成新地图。</p>
+</div></header>
+<nav><div><a href="#why">无法移动的原因</a><a href="#tests">测试证据</a><a href="#arch">Explore 架构</a><a href="#steps">实施与验收</a><a href="#code">代码与复现</a><a href="#refs">版本依据</a></div></nav>
+<main>
+<div class="stats">
+<div><b class="good">6 / 6</b><span>实机传感器预检通过</span></div>
+<div><b class="warn">0.436 mm</b><span>75 秒等待期间最大水平位移</span></div>
+<div><b class="warn">0 / 5</b><span>地图与 TF 就绪项</span></div>
+<div><b class="good">3.000 s</b><span>隔离模拟往返已生成并解码</span></div>
+</div>
+<section id="why">
+<h2><i>01</i>站稳后，程序为何仍无法驱动 GO2？</h2>
+<p><strong>本次没有发出底盘控制请求。</strong> 实机录制使用 <code>--wait-for-motion</code>，它订阅里程计，等位移触发相机和雷达的计时窗。该命令不会创建运动目标、发布速度或调用底盘使能服务。没有证据表明 GO2 收到了前进命令并拒绝执行。</p>
+<div class="table"><table>
+<thead><tr><th>核查环节</th><th>现场证据</th><th>判定</th></tr></thead>
+<tbody>
+<tr><td>网络</td><td>工作站 Wi‑Fi <code>10.29.0.240/16</code> 可通过 SSH 访问 Jetson <code>10.29.135.0/16</code>，外接有线网卡 carrier 为 0。机器人内部网卡 <code>enP8p1s0</code> 为 <code>192.168.123.18/24</code>。</td><td>管理连接和内部传感器网络可用。应保留内部网卡。参考工作站首测需要专用隔离链路、指定网络拓扑和本次许可，现场工作站不满足。</td></tr>
+<tr><td>姿态和状态</td><td>15:13 趴下时机身高度 7.38 cm，电量 92%，状态字段 1001。15:16 现场站稳后高度 32.38 cm，电量 90%，<code>mode=0</code>，状态字段 100。</td><td>站立时的值落在现有部署配置范围。该字段只作为固件状态标记，不能单凭它判断故障、控制权或使能状态。起立由现场人员完成。</td></tr>
+<tr><td>许可与进程</td><td>Console 已保存允许运动、操作员在场和确认值。板载存在 <code>go2_chassis_adapter_node</code> 和 <code>go2_sport_daemon</code> 二进制。ROS 图只看到时间校正节点及临时探针，底盘节点 0，<code>/go2_chassis/arm</code> 不存在。</td><td>保存配置后仍需启动正确部署并检查实时健康状态。只读校时节点的 <code>motion_enabled=false</code> 只描述该节点。当前没有证据支持“只需再打开一个开关”。</td></tr>
+<tr><td>速度链路</td><td>板载清单配置 <code>/go2/staged_nav2/cmd_vel</code>。它与通用、首测、二测速度话题的发布者数量均为 0。</td><td>必须先建立唯一的控制器和底盘订阅者。额外向通用 <code>/cmd_vel</code> 发消息无法替代这条链路。录制器也不应订阅独占命令话题。</td></tr>
+<tr><td>前进与倒退</td><td>参考底盘的速度保护把负向纵向速度限为 0，SDK 守护进程还会独立拒绝负值。首测软停止为 1.8 秒或 9 cm，硬上限为 2 秒或 10 cm。</td><td>这解释了参考实现为何不支持原地朝向下的倒退。本轮没有发负速，不能把未移动归因于实际发生过的拒绝。<a href="#limits">参见代码依据</a>。</td></tr>
+</tbody></table></div>
+<div class="callout caution"><strong>程序自主探索与原方向倒车应独立验收。</strong> 先验证前进、停车、取消和低速转向，再让规划器在满足净空的区域以可执行路径返回。转向后前进不计作倒退。若必须倒车，应先建立后向感知覆盖和停车距离测试，完成受控双向运控方案的独立评审与验证。当前保留上游双层限制。</div>
+</section>
+<section id="tests">
+<h2><i>02</i>实机、历史原包和隔离模拟的结果</h2>
+<div class="table"><table>
+<thead><tr><th>测试</th><th>结论</th><th>测量值与适用范围</th></tr></thead>
+<tbody>
+<tr><td>实机传感器</td><td><span class="mark pass">预检通过</span></td><td>前视 RGB、自带点云、自带 IMU、里程计及 MID‑360 点云与 IMU 都收到有效样本。自带通道走校时后的 <code>/robonix/time_corrected/raw/utlidar/</code>。外接雷达从 <code>192.168.123.147</code> 使用 UDP 56301 和 56401。未验证双雷达外参或融合精度。</td></tr>
+<tr><td>起立、移动、停车</td><td><span class="mark fail">实机未验收</span></td><td>现场站稳后运行 session_003，约 15:17:04 至 15:18:19，监视 11,253 条里程计样本。最大位移 0.436 mm，触发线 40 mm。无程序起立、前进、后退、转向、停车或急停实测结果。</td></tr>
+<tr><td>等待期原包</td><td><span class="mark pass">正确拒收</span></td><td>预滚 ROS 包约 1.8 GB，含 RGB 270 帧、自带点云 1,152 帧、IMU 18,778 条、里程计 11,282 条。未形成计时窗，MID‑360 滚动缓冲未归档。<code>capture_start_ns=null</code>，<code>incomplete</code>，组装退出 1，未创建正式数据集。</td></tr>
+<tr><td>实机建图预检</td><td><span class="mark fail">依赖缺失</span></td><td>修复后 Jetson 可加载 <code>map/msg/MapLifecycle</code>。地图栅格、地图位姿、动态 TF、静态 TF、生命周期仍无发布者，标准 <code>/odom</code> 与 <code>/scanner/cloud</code> 同样缺失。可见的设备原生地图话题未满足 Robonix 地图接口。</td></tr>
+<tr><td>旧静态包重建</td><td><span class="mark pass">格式通过</span></td><td>重建了先前隔离的静态包。5 张 RGB PNG、47 帧自带点云、40 帧外接点云（8,177 包）、两路 IMU 770/785 条、里程计及轨迹各 467 条、1 个视频、1 个记忆节点。已解码。旧包没有 v2 窗口，继续排除在移动数据集之外。</td></tr>
+<tr><td>单向与往返</td><td><span class="mark sim">隔离模拟</span></td><td>使用 ROS 2 Humble 和真实 rosbag2 录制、提取及校验代码，模拟姿态和传感器输入。MID‑360 的 ROS 和 UDP 两种单向用例均测出 9 cm。另测前进 1.5 秒、后退 1.5 秒的合成往返。无实物控制、动力学或避障验证。</td></tr>
+<tr><td>异常与恢复</td><td><span class="mark pass">符合预期</span></td><td>预检不建包。重复编号、静止超时、提前中断、工作站输入断开、缺失自带 IMU 均被拒绝。已加入未完成会话拒绝组装测试。</td></tr>
+</tbody></table></div>
+<div class="pair">
+<figure>
+<svg viewBox="0 0 470 240" role="img" aria-label="合成往返纵向位置随时间的变化，约 1.5 秒到达 15 厘米后返回">
+<g stroke="#d2dfe4" stroke-width="1"><path d="M48 35H448M48 85H448M48 135H448M48 185H448"/><path stroke="#ae6d25" stroke-dasharray="5 4" d="M248 21V185"/></g>
+<g fill="#496173" font-size="13"><text x="9" y="16">cm</text><text x="22" y="40">15</text><text x="22" y="90">10</text><text x="29" y="140">5</text><text x="29" y="190">0</text><text x="45" y="208">0</text><text x="232" y="208">1.5 s</text><text x="426" y="208">3 s</text><text x="97" y="50">前进</text><text x="365" y="50">后退</text></g>
+<polyline points="48.04,182.99 50.65,181.02 53.37,178.99 55.99,177.01 58.62,175.03 61.32,173.01 63.99,171.02 66.66,169.01 69.30,167.01 72.03,164.99 74.69,163.00 77.30,161.03 80.00,159.02 82.70,156.99 85.36,155.00 88.01,153.00 90.65,151.02 93.27,149.02 95.97,147.02 98.62,145.01 101.31,143.01 103.97,141.02 106.63,139.02 109.28,137.01 111.98,135.01 114.66,133.00 117.32,131.00 120.00,129.01 122.67,127.00 125.34,125.01 128.03,122.99 130.65,121.01 133.38,119.01 135.97,117.02 138.63,115.02 141.29,113.02 143.94,111.02 146.63,109.01 149.31,107.01 151.97,105.02 154.65,103.01 157.30,101.02 159.96,99.02 162.62,97.02 165.35,94.99 168.02,92.99 170.62,91.03 173.36,89.00 175.99,87.01 178.65,85.01 181.29,83.02 183.97,81.02 186.62,79.02 189.29,77.02 191.96,75.03 194.63,73.02 197.29,71.02 199.95,69.03 202.70,66.98 205.35,65.00 208.02,62.99 210.66,61.00 213.32,59.01 215.99,57.00 218.62,55.02 221.29,53.02 223.96,51.03 226.64,49.02 229.33,47.01 231.95,45.02 234.63,43.02 237.28,41.02 239.97,39.02 242.64,37.02 245.29,35.02 247.97,36.98 250.65,38.99 253.36,41.01 255.96,42.98 258.69,45.01 261.36,47.00 263.98,48.99 266.66,50.99 269.29,52.98 271.95,54.98 274.64,56.98 277.30,58.98 279.99,60.99 282.64,62.98 285.30,64.98 287.96,66.99 290.62,68.97 293.30,70.98 295.96,72.99 298.64,74.99 301.31,76.99 303.95,78.97 306.64,80.98 309.30,82.98 311.97,84.98 314.68,87.00 317.32,88.99 320.03,91.01 322.66,93.00 325.32,94.98 327.99,96.99 330.63,98.98 333.30,100.98 335.97,102.98 338.64,104.99 341.34,107.01 344.03,109.00 346.65,110.99 349.33,112.99 351.99,114.99 354.64,116.99 357.35,119.00 360.02,121.00 362.68,123.00 365.31,124.98 367.96,126.98 370.63,128.98 373.33,131.00 375.95,132.97 378.63,134.99 381.29,136.99 383.95,138.98 386.62,140.98 389.34,142.99 391.98,144.98 394.62,146.98 397.35,149.00 399.98,150.99 402.63,152.98 405.29,154.98 407.95,156.98 410.62,158.98 413.27,160.97 415.95,162.98 418.64,164.98 421.38,167.02 423.96,168.98 426.64,170.98 429.31,172.99 431.96,174.99 434.69,177.01 437.31,178.99 439.98,180.99 442.64,182.98 445.29,184.98 447.94,185.00" fill="none" stroke="#007e72" stroke-width="3.4" stroke-linejoin="round"/>
+</svg>
+<figcaption>模拟 session_007 的 151 条里程计位置，按接收时间绘制。虚线标出目标换向时刻。</figcaption>
+</figure>
+<div><h3>如何判定往返成功</h3><p>模拟输入为 ±0.10 m/s。首个负速样本出现在 1.4998 秒，位置峰值在 1.4797 秒。窗内前进 14.80 cm、后退 15.00 cm，净位移 −2.01 mm。只看起终点会漏掉往返。</p><p>往返校验以初始机身朝向投影，采用 1.5 ± 0.25 秒的换向容差，每段至少 4 cm 且同向速度达 0.01 m/s 的时间累计至少 1 秒。这些是本次测试判据。</p></div>
+</div>
+<p class="note">合成样本 <code>60f14e4b140a4e888555cf8df8f47ef4</code> 生成 RGB、两路点云各 30 帧，双 IMU、里程计和轨迹各 151 条，视频及记忆节点各 1 个。图像和视频逐帧解码通过。Docker 使用 <code>--network none</code>，隔离镜像缺少 iproute2，UDP 测试只替换了回环地址路由查询。</p>
+</section>
+<section id="arch">
+<h2><i>03</i>用程序驱动 GO2 自主探索建图</h2>
+<p>建议沿用板载 RTAB‑Map 和 Nav2，在同一部署中接入独立的 <a href="https://github.com/syswonder/skill-explore-rbnx/tree/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70">Robonix Explore 技能</a>。程序可以直接调用它的公开能力，无需语音或大模型参与每个导航目标。录制器旁路记录每次决策的输入与结果。</p>
+<div class="flow">
+<div><b>① RTAB‑Map 建图</b>同步点云、IMU 和里程计，更新占据栅格、位姿与地图身份。</div>
+<div><b>② Explore 选点</b>寻找已知空地和未知区域的交界，选择机身容得下的可达观察点。</div>
+<div><b>③ Nav2 导航</b>规划路径、避障并执行目标，回传任务状态和取消结果。</div>
+<div><b>④ GO2 底盘执行</b>速度保护、适配器和 SDK 守护进程检查状态，控制行走并反馈里程计。</div>
+</div>
+<p>新的位置和传感器观测会继续更新地图，Explore 再选择下一个位置。录制器保留传感器、<code>map → odom → base_link</code> 变换、地图位姿和过程事件。若目标是“完成建图后自动巡检”，应在保存后单独验证重载定位，再启动巡检任务。</p>
+<h3>现有部署可以复用哪些部分</h3>
+<div class="table"><table>
+<thead><tr><th>组件</th><th>机上所见</th><th>后续修改</th></tr></thead>
+<tbody>
+<tr><td>启动与控制</td><td>Console 回环端口 4880 可用，未发现 Atlas 默认端口 50051 监听。板载清单选择 <code>workstation-staged-nav2-corrected-v1</code>，速度输入为 <code>/go2/staged_nav2/cmd_vel</code>。</td><td>将受控运行与只读校时区分，核对部署管理器启动日志、Atlas 实例和唯一控制权。不能把已有地图定位的专用启动脚本直接当成新图探索启动器。</td></tr>
+<tr><td>地图服务</td><td>板载 <code>service-map-rbnx</code>、Jetson 原生配置和 RTAB‑Map 存在。Console 保存的是 <code>test2 / localization</code>。历史 test1、test2 含数据库、栅格、元数据与代次文件。</td><td>增加独立的建图配置，使用 <code>map_mode: mapping</code> 创建新的运行数据库。启动时不加载旧图，调用 <code>save_map</code> 时命名。保护历史地图。</td></tr>
+<tr><td>导航</td><td>机上 Nav2 已配置动态限速上限 0.25 m/s，默认 100%。当前没有观察到活跃导航链路。</td><td>核对实际限速服务和订阅者、代价地图、机身轮廓、规划与恢复行为。规划器须遵循前进和转向约束，避免生成倒车恢复动作。</td></tr>
+<tr><td>Explore</td><td>现有清单含 <code>semantic_navigation</code>，未声明 <code>explore</code>。上游 Webots 示例独立引入该包。</td><td>锁定技能版本，接入 Atlas。在 Jetson 上验证 ARM64 构建、生成的接口、ROS 2 Humble、CycloneDDS、Domain 0 及网卡绑定。上游容器默认 RMW 为 Zenoh，需显式对齐。</td></tr>
+<tr><td>双雷达</td><td>建图清单消费 <code>go2_sensors</code> 的点云与 IMU，以及 <code>go2_chassis</code> 的里程计。外接 MID‑360 经 UDP 另存。</td><td>第一阶段沿用单一稳定建图源，同时录两套点云。融合前核验两套时钟、传感器坐标系、静态外参和运动畸变。MID‑360 驱动接管 UDP 时改用 ROS 数据，避免重复绑定。</td></tr>
+</tbody></table></div>
+<h3>建议新增的部署片段</h3>
+<p>以下为配置审阅示例。将条目合入现有列表，保留底盘、安全、传感器和导航配置。技能路径指向固定版本的本地检出。示例不包含启动、运动许可或使能动作。</p>
+<pre><code># 在 mapping 服务现有的 config 中更新
+algo: rtabmap
+map_mode: mapping
+# 新建图时省略 map_id，发布地图时再指定
+
+# 在部署清单已有的 skill 列表追加
+skill:
+  - name: explore
+    path: ./third_party/skill-explore-rbnx
+    config:
+      strategy: frontier_greedy</code></pre>
+<p>Atlas 在初始化时需要能解析 <code>robonix/service/map/occupancy_grid</code>（ROS 2）和 <code>robonix/service/navigation/navigate</code>、其 <code>/status</code>、<code>/cancel</code>（MCP）。发目标之前还要验证同一导航服务的 <code>get_speed_limit</code> 和 <code>set_speed_limit</code> 可用于会话限速。可选输入包括代价地图、Soma 机身轮廓和 Scene 障碍物。</p>
+<div class="callout"><strong>给业务程序的接口</strong><p>调用一次 <code>robonix/skill/explore/explore</code>。记录返回的 <code>accepted</code> 和非空 <code>run_id</code>，用这个 ID 调用同路径的 <code>/status</code> 或 <code>/cancel</code>。不要反复调用启动接口来查进度。建议初测请求使用短时上限和低速限制，例如 <code>{"area_hint":"实验区","timeout_s":30,"max_speed_m_s":0.10}</code>，先在隔离仿真中验证。<code>area_hint</code> 是文字提示，物理边界还需地图禁行区和现场隔离。</p></div>
+</section>
+<section id="steps">
+<h2><i>04</i>建议按以下顺序修改和验收</h2>
+<ol class="steps">
+<li><b>固定运行位置和版本，先做无运动启动</b>保存现有 Console 清单和地图目录。优先复用 Jetson 已构建的原生服务，在可追溯的部署源中新增建图配置，生成独立清单。检查同一时刻只运行一套时间校正、传感器和底盘提供者。相机由已有发布者或录制器临时桥二选一。<span class="accept">通过条件　Atlas 可查询所需能力，校时无故障，各关键输入有连续样本且只有预期来源。</span></li>
+<li><b>先让底盘能被程序可靠控制</b>将控制和录制分离。若采用参考工作站首测，需准备符合其规范的独立无线链路、当前状态与时钟证据、DDS 身份和一次性许可。若生产目标是 Jetson 本地执行，需为板载拓扑单独验证授权、状态转发、唯一控制者和守护进程。不能套用工作站的地址或许可。<span class="accept">通过条件　核实现场急停和接管后，在受监督窗口观察 DISARMED、零速前导、显式使能、前进、停车、解除使能及停后静止。要有反馈位移和停车证据。未通过时保持禁止自动探索。</span></li>
+<li><b>验证建图输入和导航安全</b>在无运动环境先用原包回放验证地图更新与 TF。再按现场流程验证定位、足迹、代价地图与障碍层。为新建图模式检查运行期地图身份和代次，允许新图尚无保存名。验证传感器断流、定位失效、取消和控制进程退出时的停止行为。<span class="accept">通过条件　有唯一连续的 map → odom → base_link 链、有效栅格和稳定地图位姿。故障注入先在仿真进行，停车与人工接管独立验收。</span></li>
+<li><b>先验证单个导航目标，再接入 Explore</b>在已确认区域让 Nav2 处理一个可达目标，核验受控速度、真实位移、终态和取消。验证新建图会话也允许导航并正确处理地图增长。再接入 Explore，先做限时、限速的小区域测试。<span class="accept">通过条件　目标由唯一控制者执行。成功、失败、取消和超时均能跟踪。确认导航任务结束后恢复原限速，取消未确认时保留限速并阻止新任务。</span></li>
+<li><b>由任务程序协调录制和探索</b>先启动建图与导航，等待地图预检通过。用 <code>--session-type exploration --map 新图名 --events-file 过程.jsonl</code> 启动录制，收到 <code>GO2_CAPTURE_STARTED</code> 后再调用 Explore。记录 <code>session_id</code>、<code>run_id</code>、目标 ID、时间、结果、已知面积和剩余前沿。使用 Jetson 接收时钟写入整数 <code>timestamp_ns</code> 和字符串 <code>event</code>，停录前写完并刷盘。<span class="accept">通过条件　同一任务可以回放到对应帧和轨迹。若无前沿而原地返回 SUCCEEDED，单独记录为无移动，不能据此宣称覆盖达标。</span></li>
+<li><b>保存新图、重载定位并转入巡检</b>确认探索终态、下游导航终态和停车后，显式调用 <code>robonix/service/map/save_map(map_id, note)</code>。核对返回值和数据库、栅格、元数据、代次，记录保存事件再结束探索录制。用独立会话 <code>load_map(..., mode=localization)</code> 重载，必要时提供初始位姿。巡检路线绑定相同地图 ID、代次和版本。<span class="accept">通过条件　地图可重载，定位收敛，按顺序到达巡检点，访问事件和观察窗口可对应 RGB 与两套点云。失败、取消或只保存局部图时明确标记。</span></li>
+</ol>
+<p class="note">当前已实现录制、受控首测协调入口和数据校验。Jetson 本地运动授权适配、Explore 部署、自动任务编排、地图发布及实机验收仍是后续工作。本次没有更改现有底盘限制、启动导航或写入历史地图。</p>
+</section>
+<section id="code">
+<h2><i>05</i>代码变更与复现</h2>
+<p>仓库基线 <code>59dc907</code>。本轮改动保存在工作区。Jetson 使用独立测试目录，29 个脚本和测试文件已逐个比对 SHA‑256。原克隆仍为 <code>99a43de</code>，未覆盖。</p>
+<pre><code>/home/unitree/memory-dataset-record-runs/go2-check.3F5KaFAI/
+  raw/session_003/meta.yaml          本次未触发的实机记录
+  .attempt-003/log                   录制日志
+  .regression-discarded/session_001/ 旧静态包的独立回归输出</code></pre>
+<div class="table"><table>
+<thead><tr><th>目录或文件</th><th>本轮变更</th></tr></thead>
+<tbody>
+<tr><td><code>bin/record_session.sh</code></td><td>保留原有 GO2 与 Lite3 入口，补载板载地图消息定义。预检输出地图依赖、控制端点和 ROS/UDP 来源。</td></tr>
+<tr><td><code>scripts/go2/</code></td><td>将传感器发现、录制时间窗、位移判断、首测协调拆分。运动触发要求连续 3 条样本达到 4 cm，支持最多 2 秒预录，窗内重新核验位移。等待超时不会再误报所有传感器断流。</td></tr>
+<tr><td><code>scripts/go2/first_motion.py</code></td><td>工作站默认只查本地前提。显式执行时，Jetson 就绪后才调用上游专用前进首测启动器，验证本次控制权、位移、停车和解除使能结果。握手与拒绝路径用假进程验证，实机执行未验收。</td></tr>
+<tr><td><code>scripts/assemble_dataset.py</code><br><code>scripts/validate_go2_dataset.py</code></td><td>未完成的 GO2 会话在导出前拒绝。独立检查时间、两路 PCD、IMU、里程计、轨迹、媒体解码、节点引用和可选的往返运动证据。</td></tr>
+<tr><td><code>tests/</code></td><td>工作站与 Jetson 分别运行相同 20 项单测，均通过。隔离集成测试涵盖 ROS 与 UDP、单向与往返、预检和 5 类异常。</td></tr>
+</tbody></table></div>
+<h3>不会驱动实机的检查</h3>
+<pre><code># Jetson 上检查传感器和建图依赖，均不创建原包
+./bin/record_session.sh --platform go2 --probe
+./bin/record_session.sh --platform go2 --probe --session-type exploration --map lab_new
+
+# 工作站本地检查首测前提，不传 --execute
+python3 -m scripts.go2.first_motion --deployment /path/to/robot-unitree-go2
+
+# 在录制仓库根目录执行，集成测试需要本地镜像
+python3 -m unittest discover -s tests -p 'test_*.py'
+./tests/run_go2_ros.sh
+
+# 对已有往返样本执行校验，将路径替换为测试输出目录
+python3 scripts/validate_go2_dataset.py datasets/synthetic/session_007 --require-round-trip --decode-media</code></pre>
+<p>本次普通预检退出 0，建图预检因五项缺失退出 1，工作站首测本地检查因缺少专用无线配置和当次凭据退出 2。最后一次隔离回归同样通过，合成换向首条负速出现在 1.5001 秒。重复运行时 ROS 采样调度会产生少量帧数差异。</p>
+<details><summary>上游离线测试明细与范围</summary>
+<ul><li>GO2 参考仓库通过 52 项首测 Python、83 项底盘 Python 和 2 项 C++ CTest，共 137 项。</li><li>Explore 通过 103 项，其中控制流程 48、前沿选点 19、策略 13、场景禁区 10、机身轮廓 6、构建配置 5、运行时代码生成 2。使用隔离 Docker，关闭 pytest 外部插件自动加载。</li><li>上述离线测试覆盖速度上限恢复、取消、超时、无前沿处理及守护逻辑。没有运行真实 Atlas、Nav2 联动或实机执行器。</li></ul>
+</details>
+</section>
+<section id="refs">
+<h2><i>06</i>可复核的上游版本</h2>
+<ul>
+<li><a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/docs/SAFETY.md">GO2 现场与控制检查</a> · <a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/scripts/start_first_motion_corrected.sh">工作站首测启动器</a> · <a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/scripts/first_motion_probe.py#L40-L67">首测边界</a>。板载首测脚本和探针的哈希与该版本一致。</li>
+<li id="limits"><a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/packages/go2_chassis/include/go2_chassis/safety_guard.hpp#L1052-L1058">适配器负速限幅</a> · <a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/packages/go2_chassis/include/go2_chassis/daemon_core.hpp#L165-L174">守护进程负速拒绝</a> · <a href="https://github.com/syswonder/robot-unitree-go2/blob/5b680d7dfcdb79e2b8927e3900a82fd207bc3ea4/scripts/check_motion_command_ownership.sh#L75-L115">首测通道所有权</a>。</li>
+<li><a href="https://github.com/syswonder/robonix/blob/fc9c852efe4f96b179590f14c80ca6b83880d483/examples/webots/robonix_manifest.yaml#L195-L228">Robonix 部署示例</a> · <a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/CAPABILITY.md">Explore 输入、状态和取消契约</a> · <a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/explore_skill/atlas_bridge.py#L29-L53">Atlas 依赖</a> · <a href="https://github.com/syswonder/skill-explore-rbnx/blob/e30faa7fd850a4b03dcc9ec8b6d7f2cca801ff70/scripts/start.sh">容器启动方式</a>。</li>
+<li>按板载提交核对的 <a href="https://github.com/syswonder/service-map-rbnx/blob/48adfc3ac138443e5ba9347639aeba2e11650ea5/CAPABILITY.md#L124-L170">建图与地图保存约定</a>、<a href="https://github.com/syswonder/service-navigation-rbnx/blob/a5faf1b33971ceaebb050de0282e017d38c66069/nav2_wrapper/speed_control.py#L30-L86">导航会话限速配置</a>。</li>
+</ul>
+</section>
+</main>
+<footer>GO2 · 2026-12-15　|　记录器代码已同步到独立测试目录。所有数值对应本轮现场读数、标明的历史原包或合成测试。本报告可离线查看和打印。</footer>
+</body></html>

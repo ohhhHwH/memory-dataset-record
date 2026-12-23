@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GO2 双雷达场景录制优化方案</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #182630;
+      --muted: #49606c;
+      --accent: #115c53;
+      --line: #d5e0e4;
+      --paper: #fff;
+      --back: #eff4f5;
+      --soft: #eaf4f1;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--back);
+      color: var(--ink);
+      font: 16px/1.72 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 1100px; margin: 0 auto; padding: 40px 26px 50px; }
+    header { margin-bottom: 22px; }
+    h1, h2, h3 { line-height: 1.3; }
+    h1 { margin: 4px 0 9px; font-size: clamp(29px, 5vw, 46px); }
+    h2 { margin: 0 0 15px; font-size: 25px; }
+    h3 { margin: 22px 0 9px; font-size: 18px; }
+    p { margin: 0 0 12px; }
+    p:last-child { margin-bottom: 0; }
+    .meta, .source { color: var(--muted); font-size: .9rem; }
+    .summary {
+      margin: 15px 0 0;
+      padding: 13px 17px;
+      border-left: 4px solid var(--accent);
+      border-radius: 0 10px 10px 0;
+      background: var(--soft);
+    }
+    nav { display: flex; flex-wrap: wrap; gap: 6px 19px; margin-bottom: 19px; }
+    a { color: var(--accent); text-underline-offset: .16em; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    section {
+      margin-bottom: 17px;
+      padding: 23px 24px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--paper);
+    }
+    code, pre {
+      font-family: ui-monospace, "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace;
+      font-size: .89em;
+    }
+    code {
+      padding: .08em .28em;
+      border-radius: 4px;
+      background: #edf3f4;
+      color: #194c49;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      overflow: auto;
+      margin: 12px 0 15px;
+      padding: 13px 15px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #f5f8f9;
+      line-height: 1.55;
+    }
+    pre code { padding: 0; background: transparent; color: inherit; font-size: inherit; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    thead th { background: var(--soft); }
+    tbody th { min-width: 7.6em; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    .table-wrap { overflow-x: auto; margin-bottom: 13px; }
+    ul, ol { margin: 8px 0 12px; padding-left: 1.32em; }
+    li { margin: 0 0 8px; }
+    li:last-child, .table-wrap:last-child { margin-bottom: 0; }
+    .steps > li { padding-left: .2em; }
+    .steps > li::marker { color: var(--accent); font-weight: 700; }
+    .two-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+    .two-columns h3 { margin-top: 4px; }
+    @media (max-width: 720px) {
+      main { padding: 25px 13px 33px; }
+      section { padding: 17px 14px; }
+      th, td { padding: 8px; }
+      .wide { min-width: 640px; }
+      .two-columns { grid-template-columns: 1fr; gap: 5px; }
+    }
+    @media print {
+      body { background: #fff; font-size: 11pt; }
+      main { max-width: none; padding: 0; }
+      nav { display: none; }
+      section { padding: 10px 0; border: 0; }
+      .table-wrap { overflow: visible; }
+      .wide { min-width: 0; }
+      tr, pre { break-inside: avoid; }
+      h2, h3 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>GO2 双雷达场景录制优化方案</h1>
+    <p class="meta">基于 <code>memory-dataset-record</code> 的 GO2 录制入口及 Jetson 上的 Robonix 部署 · 现场配置核对于 <time datetime="2026-12-14T11:21:22+08:00">2026 年 12 月 14 日</time></p>
+    <p class="summary"><strong>两类会话都连续录制两路独立点云。</strong> 场景探索会话同步记录建图过程并交付可重载的地图。在已有地图上，巡检会话按路线逐点导航，每到一点停稳取样，并用时间窗口关联 RGB 和两路 PCD。</p>
+  </header>
+
+  <nav aria-label="文档目录">
+    <a href="#current">现场基础</a>
+    <a href="#data">双雷达与采集结构</a>
+    <a href="#exploration">探索初始化</a>
+    <a href="#patrol">巡检点录制</a>
+    <a href="#delivery">实现与验收</a>
+  </nav>
+
+  <section id="current">
+    <h2>现场基础</h2>
+    <p>Jetson 走 <code>enP8p1s0</code> 接收机器人侧数据，ROS 2 Humble 使用 CycloneDDS、Domain <code>0</code>。6 秒真机短录已保存 15 帧前视 RGB、80 帧自带雷达点云，另收到 MID‑360 的 12,500 个点云 UDP 包和 1,200 个 IMU 包。现有提取入口能输出自带雷达 PCD，MID‑360 已有可重放的原始 UDP 归档。</p>
+    <p>板载 Console 的 RTAB‑Map 配置使用校正后的自带雷达、IMU 和里程计，Nav2 接在 Robonix 导航服务之后。磁盘已有 <code>test1</code>、<code>test2</code>。本次核对时配置选择 <code>test2</code>（代次 <code>1</code>）和 <code>localization</code>，Console 与时间校正服务在线，RTAB‑Map 和 Nav2 进程均未启动。<a href="GO2硬件与软件现状.html">GO2 硬件与软件现状</a> · <a href="../docs/方案/5-GO2巡检录制流程.md">现有 GO2 录制流程及短录记录</a></p>
+  </section>
+
+  <section id="data">
+    <h2>双雷达与采集结构</h2>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="双雷达数据路径">
+      <table class="wide">
+        <thead><tr><th scope="col">数据</th><th scope="col">实时采集</th><th scope="col">离线产物</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">GO2 自带 UniLiDAR</th>
+            <td>按现有优先级选一路 <code>PointCloud2</code> 入包。启用适配时用 <code>/scanner/cloud</code>，其次用 <code>/robonix/time_corrected/raw/utlidar/cloud</code>，最后用 <code>/utlidar/cloud</code>。建图会话记录 RTAB‑Map 实际订阅的输入。</td>
+            <td><code>lidar/*.pcd</code> 沿用现有文件路径，点云保留自身坐标系和点时间字段。</td>
+          </tr>
+          <tr>
+            <th scope="row">外接 Livox MID‑360</th>
+            <td>有可用的 <code>/livox/lidar</code> 时保存 ROS 点云。现场 UDP 路径使用 <code>192.168.123.147</code> 发往 Jetson 的点云 <code>56301</code> 和 IMU <code>56401</code>，原始负载进入 <code>mid360_udp/</code>。每个通道登记实际选用的 ROS 或 UDP 来源。</td>
+            <td><code>lidar_mid360/*.pcd</code>。ROS 来源按实录的 <code>PointCloud2</code> 或 Livox <code>CustomMsg</code> 提取。UDP 来源先校验包长、点数和编码，再把当前 32 位笛卡尔坐标从毫米转为米，以可配置的时间窗分帧，初始用 <code>100 ms</code>。保留反射率、标记及包计数。<a href="https://github.com/Livox-SDK/livox_wiki_en/blob/master/source/tutorials/new_product/mid360/livox_eth_protocol_mid360.md">Livox MID‑360 数据协议</a></td>
+          </tr>
+          <tr>
+            <th scope="row">前视与位姿</th>
+            <td>保留前视 RGB、实际相机信息、底盘里程计、本机及需要归档的雷达 IMU、<code>/tf</code> 和 <code>/tf_static</code>。地图相关会话增加 <code>/map</code>、<code>/robonix/map/pose</code> 和由 Atlas 解析的地图生命周期话题。</td>
+            <td>沿用图像索引和机身轨迹。在 <code>map_pose.csv</code> 保存坐标系为 <code>map</code> 的有效轨迹。已有的里程计轨迹仍用 <code>odom</code> 表达。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>录制时只接收消息和写原始数据，PCD 解包、视频编码及巡检点索引放到离线。MID‑360 UDP 文件继续使用现有的 <code>&lt;QI</code> 记录头，保存 Jetson 收包时刻（Unix 纳秒）、负载长度和原始负载。由 ROS 驱动负责端口时，录制端订阅其话题。</p>
+    <p>统一用 Jetson 接收时间连接事件和帧，另存源时间和时钟类型。设备上电计时、PTP 和 GPS 时间各自保留来源。关联补偿使用已核对的时钟偏差。单帧保留其 <code>frame_id</code>，实测 <code>base_link</code> 到相应雷达的外参且时间对齐有效后，再通过 <code>map → odom → base_link</code> 派生地图坐标点云。<a href="https://github.com/Livox-SDK/livox_wiki_en/blob/master/source/tutorials/new_product/mid360/livox_eth_protocol_mid360.md">Livox 时间戳定义</a></p>
+
+    <h3>会话和地图归档</h3>
+    <div class="two-columns">
+      <div>
+        <pre><code>raw/session_XXX/
+├── metadata.yaml、*.db3
+├── meta.yaml
+├── mid360_udp/            # 采用 UDP 时
+│   ├── points.bin
+│   └── imu.bin
+├── recording_events.jsonl
+└── route.yaml             # 巡检时的路线副本</code></pre>
+      </div>
+      <div>
+        <pre><code>datasets/&lt;map_id&gt;/
+├── maps/&lt;map_revision&gt;/
+│   ├── map_manifest.yaml、generation
+│   ├── rtabmap.db、meta.yaml
+│   ├── occupancy.yaml、occupancy.pgm、occupancy.png
+│   └── scene.yaml         # 有区域标注时
+├── routes/&lt;route_id&gt;.yaml
+└── session_XXX/
+    ├── lidar/、lidar_mid360/、lidar_index.csv
+    ├── images/、images_index.csv、videos/
+    ├── odometry.csv、tf_trajectory.csv
+    ├── base_link_pose.csv、map_pose.csv
+    ├── visits.csv          # 巡检会话
+    ├── camera_calib.yaml、memory_nodes.json
+    └── meta.yaml、dataset_manifest.yaml</code></pre>
+      </div>
+    </div>
+    <ul>
+      <li><code>meta.yaml</code> 增加 <code>session_type</code>（<code>exploration</code> 或 <code>patrol</code>）、地图引用、各传感器的实际来源和计数。探索先登记目标地图 ID，保存后绑定实际的 <code>map_id</code>、<code>map_revision</code> 和 <code>map_generation</code>。地图清单记录会话 ID、地图坐标系、占据栅格分辨率与原点、文件校验值。</li>
+      <li><code>lidar_index.csv</code> 每帧记录 <code>sensor_id</code>（<code>go2</code> 或 <code>mid360</code>）、帧序号、坐标系、采集起止时间、源时间类型、文件路径和点数，UDP 来源再记录包数。巡检点据此查两路点云，整段会话只存一份帧文件。</li>
+      <li><code>recording_events.jsonl</code> 逐条追加事件名、Jetson 时间戳、会话 ID 和结果。地图事件携带地图引用，巡检事件携带点位 ID 与目标 ID。组装时结合事件和原包的实际计数判定完成状态。</li>
+    </ul>
+  </section>
+
+  <section id="exploration">
+    <h2>场景探索初始化与建图录制</h2>
+    <ol class="steps">
+      <li><strong>登记新地图目标。</strong> 分配探索会话和目标 <code>map_id</code>。通过板载 Console 启动 RTAB‑Map 的 <code>mapping</code> 模式，使用新建图的空运行数据库，由现有校正的 UniLiDAR、IMU 和里程计提供输入。新图发布时以目标 ID 保存，保留本次实际使用的建图配置。</li>
+      <li><strong>开录并核对数据。</strong> 开始移动前建立同一个 rosbag2 会话，确认 RGB、自带雷达、MID‑360 点云和里程计都有有效样本。将地图栅格、位姿、<code>/tf</code>、<code>/tf_static</code> 和地图生命周期加入录制。对提供 <code>transient_local</code> 的地图相关话题使用匹配 QoS，检查能收到当前样本并记录后续更新。<a href="https://github.com/ros2/ros2_documentation/blob/humble/source/How-To-Guides/Overriding-QoS-Policies-For-Recording-And-Playback.rst">ROS 2 Humble rosbag2 QoS</a></li>
+      <li><strong>持续录制探索过程。</strong> 由现场操作员引导 GO2 覆盖计划巡检的区域和通道，检查地图上的连通区域与起点参考。保持一包贯穿探索，两套雷达在同一会话采集，RTAB‑Map 使用现有原生雷达建图输入。</li>
+      <li><strong>保存地图并停录。</strong> 探索结束后停稳，在本机地图 Web UI 的保存入口（服务运行时为 <code>8091</code>）或 <code>robonix/service/map/save_map</code> 保存并等待成功回执。从 <code>GO2_MAPS_DIR/&lt;map_id&gt;/</code> 核对最终栅格、数据库和代次文件，将 <code>map_saved</code> 写入事件流，再停止录制并等待 bag 和 UDP 刷盘。保存成功后的文件形成一份有校验值的地图归档。</li>
+      <li><strong>验证可以回到这张图。</strong> 结束探索会话后，以 <code>localization</code> 加载归档地图。在已知位置确认 <code>map_id</code>、<code>generation</code>、地图原点与 <code>map → odom → base_link</code> 一致，并核实占据栅格覆盖拟巡检通道。通过后用该地图定义路线和巡检点。重新建图时保存新地图版本，路线随新版本复核。</li>
+    </ol>
+    <p class="source">板载接口依据 <code>third_party/service-map-rbnx/CAPABILITY.md</code>。<code>mapping</code> 创建私有运行数据库，<code>save_map</code> 发布可归档地图，<code>localization</code> 加载保存的地图。</p>
+  </section>
+
+  <section id="patrol">
+    <h2>基于已有地图的巡检点录制</h2>
+    <p>在已保存地图的可通行区域选取停留位，现场核验能到达且朝向符合观测目标，再把 <code>map</code> 坐标位姿按巡检顺序填入路线。路线与地图的 ID、归档版本和 Robonix 地图代次绑定，并在开录时复制到原包。下方坐标用于说明路线文件的字段。</p>
+    <pre><code>route_id: corridor_round_v1
+map_id: lab_f1
+map_revision: r001
+map_generation: 1
+frame_id: map
+waypoints:
+  - {id: p01, x_m: 1.2, y_m: 0.6, yaw_rad: 0.0, dwell_s: 4}
+  - {id: p02, x_m: 3.1, y_m: 0.6, yaw_rad: 1.57, dwell_s: 4}</code></pre>
+    <ol class="steps">
+      <li><strong>加载地图并通过启动检查。</strong> 已有 <code>test2</code> 一类地图可从磁盘保存文件登记归档版本及代次。通过 Console 或 <code>robonix/service/map/load_map</code> 进入 <code>localization</code>。以地图生命周期确认当前地图和代次，核对路线引用的归档版本，确认定位稳定、Nav2 可接受目标及既有底盘授权和急停条件满足。启动两路点云、RGB、位姿和地图状态录制，使第一段导航也保留在同一包。</li>
+      <li><strong>一次提交一个巡检点。</strong> 由顺序控制调用已部署的 <code>robonix/service/navigation/navigate</code>，通过其 Nav2 后端完成导航，使用 <code>navigate/status</code> 等待本次目标的终态。写入 <code>goal_sent</code>、目标 ID 和点位 ID。到达以服务报告 <code>SUCCEEDED</code>、实际位置和朝向满足现场容差、机器人停稳为准。<a href="https://api.nav2.org/actions/humble/navigatetopose.html">Nav2 Humble NavigateToPose</a></li>
+      <li><strong>在停留窗口取样。</strong> 到点后记录 <code>observation_start</code>，按点的 <code>dwell_s</code> 保持观测，再写 <code>observation_end</code>。每个窗口都应关联前视 RGB、自带雷达和 MID‑360 有效点云，任何一路缺帧时标记该点采集不足。单点样本按会话时间索引引用，跨窗口的外接雷达帧随整段会话归档。</li>
+      <li><strong>处理异常并结束会话。</strong> 目标失败、超时、定位失效或地图代次变化时，记录对应点和原因。存在活动目标时调用 <code>navigate/cancel</code>，等服务确认终态后再按现场策略恢复。定位或数据未恢复时，会话保留已录内容并标记未完成。正常完成最后一点后统一停录、写计数并组装。</li>
+    </ol>
+    <p><code>visits.csv</code> 汇总每个点的目标 ID、开始和到点时间、观测起止时间、导航结果及三种媒体的有效帧数。用 <code>waypoint_id</code> 查询点位，再按观测窗口关联 <code>images_index.csv</code> 和 <code>lidar_index.csv</code>。巡检途中采到的帧也随会话归档。</p>
+    <p class="source">板载导航合同见 <code>third_party/service-navigation-rbnx/CAPABILITY.md</code>。<code>packages/semantic_navigation/CAPABILITY.md</code> 给出了现有的定位模式、地图代次检查和等待前一目标终态的做法。</p>
+  </section>
+
+  <section id="delivery">
+    <h2>实现与验收</h2>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="实现和验收表">
+      <table>
+        <thead><tr><th scope="col">落地位置</th><th scope="col">实现内容</th><th scope="col">验收条件</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">GO2 录制入口</th><td>复用现有 rosbag2 和 MID‑360 UDP 接收，增加会话类型、两路点云实收检查、地图话题和过程事件。保存状态依据实际消息及包数。</td><td>同一次静止短录能从原包读取两路有效点云来源，停录后 bag 完整，两个通道各自有计数。单路缺失时能定位原因并标记未完成。</td></tr>
+          <tr><th scope="row">离线提取</th><td>复用现有自带雷达 PCD 输出，增加 MID‑360 解包或 ROS 消息解码、双源索引和巡检点观测窗口索引。</td><td>真实 GO2 原包生成两组可读 PCD，查任一帧可回到对应时间、来源和坐标系。</td></tr>
+          <tr><th scope="row">建图归档</th><td>在探索会话记录实际地图输入和最终保存事件，将服务保存文件同地图清单绑定。</td><td>探索时 bag 内有地图更新、位姿和双雷达数据。保存的栅格与数据库可按同一版本重新加载定位。</td></tr>
+          <tr><th scope="row">路线与点位</th><td>复用 Robonix 导航、状态和取消接口，按路线逐点推进，并生成可复核的观测事件。</td><td>在重载的地图上按顺序完成至少两个已核验点位，每点均能查到 RGB 和两路雷达。地图不匹配时拒绝下发目标。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>现有入口可用于检查采集链路。探索和巡检的验收在补齐上表的会话字段、地图录制、MID‑360 点云提取和点位顺序控制后执行。</p>
+    <pre><code>./bin/record_session.sh --platform go2 --duration 10</code></pre>
+  </section>
+</main>
+</body>
+</html>

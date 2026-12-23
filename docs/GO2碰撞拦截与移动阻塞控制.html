@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GO2 碰撞拦截与移动阻塞控制</title>
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --panel: #ffffff;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --code-bg: #f3f4f6;
+    --code-text: #111827;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --warn-bg: #fffbeb;
+    --danger: #dc2626;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1115; --panel: #161a20; --text: #e5e7eb; --muted: #9aa2ad;
+      --border: #2a3038; --accent: #60a5fa; --accent-soft: #12233a;
+      --code-bg: #1c2128; --code-text: #e5e7eb;
+      --ok: #4ade80; --warn: #fbbf24; --warn-bg: #2a2110; --danger: #f87171;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1115; --panel: #161a20; --text: #e5e7eb; --muted: #9aa2ad;
+    --border: #2a3038; --accent: #60a5fa; --accent-soft: #12233a;
+    --code-bg: #1c2128; --code-text: #e5e7eb;
+    --ok: #4ade80; --warn: #fbbf24; --warn-bg: #2a2110; --danger: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    line-height: 1.7; font-size: 15px; -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 40px 16px 80px; }
+  header.hero { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 28px 28px 22px; margin-bottom: 22px; }
+  header.hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.3; }
+  header.hero .sub { color: var(--muted); font-size: 14px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+  .chip.acc { border-color: var(--accent); color: var(--accent); }
+  .toc { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 22px; margin-bottom: 22px; }
+  .toc h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .toc ol { margin: 0; padding-left: 20px; }
+  .toc li { margin: 4px 0; }
+  .toc a { color: var(--accent); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  section.card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 24px 28px; margin-bottom: 18px; }
+  h2 { font-size: 20px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 20px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 24px; }
+  li { margin: 4px 0; }
+  strong { font-weight: 600; }
+  a { color: var(--accent); }
+  code { font-family: var(--mono); font-size: 13px; background: var(--code-bg); color: var(--code-text); padding: 1px 6px; border-radius: 5px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+  th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); font-weight: 600; }
+  td code { font-size: 12px; }
+  .callout { border-radius: 10px; padding: 12px 16px; margin: 12px 0; font-size: 14px; border: 1px solid; }
+  .callout.warn { background: var(--warn-bg); border-color: var(--warn); }
+  .callout.warn b { color: var(--warn); }
+  .callout.info { background: var(--accent-soft); border-color: var(--accent); }
+  .callout.info b { color: var(--accent); }
+  .callout.danger { background: rgba(220,38,38,.06); border-color: var(--danger); }
+  .callout.danger b { color: var(--danger); }
+  .layer { border-left: 3px solid var(--accent); padding-left: 12px; margin: 18px 0; }
+  .layer h3 { margin-top: 0; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 20px; }
+  @media (max-width: 640px) {
+    .wrap { padding: 16px 16px 60px; }
+    section.card, header.hero { padding: 18px 16px; }
+    h1 { font-size: 22px; }
+  }
+  @media print {
+    body { background: #fff; color: #000; }
+    section.card, header.hero, .toc { border-color: #ccc; box-shadow: none; }
+    .toc { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>GO2 碰撞拦截与移动阻塞控制</h1>
+  <div class="sub">机器狗移动指令被拦截 / 停车 / 禁止的全部代码路径与触发条件 · 从固件板载避障到 Robonix 底盘 provider 的九层全景</div>
+  <div class="meta-row">
+    <span class="chip">代码：scripts/go2/ + sdk/go2/</span>
+    <span class="chip">ROS2 Humble · Nav2</span>
+    <span class="chip acc">运维参考</span>
+  </div>
+</header>
+
+<nav class="toc">
+  <h2>目录</h2>
+  <ol>
+    <li><a href="#s1">总览：九层拦截</a></li>
+    <li><a href="#s2">L0 Unitree SDK 板载避障</a></li>
+    <li><a href="#s3">L1 Nav2 速度契约与斜坡限速</a></li>
+    <li><a href="#s4">L2 探索规划器 footprint / 转向检查</a></li>
+    <li><a href="#s5">L3 SLAM 停车检查（check_sweep）</a></li>
+    <li><a href="#s6">L4 近场护栏 guard.py</a></li>
+    <li><a href="#s7">L5 连续跟踪监督 tracking.py</a></li>
+    <li><a href="#s8">L6 Nav2 costmap + RPP</a></li>
+    <li><a href="#s9">L7 驱动入口 + 任务级护栏</a></li>
+    <li><a href="#s10">L8 Robonix 底盘 go2_chassis</a></li>
+    <li><a href="#s11">关键常量汇总</a></li>
+    <li><a href="#s12">案例：sweep_clear「缺少射线」停车</a></li>
+  </ol>
+</nav>
+
+<section class="card" id="s1">
+  <h2>1. 总览：九层拦截</h2>
+  <p>一条移动指令（Nav2 目标速度 → SDK Move）从生成到真正让底盘动起来，会依次穿过下列九层拦截。任何一层判定危险，都会抛异常并停车，且多数是 <strong>fail-closed</strong>（证据不足即拒绝，而非证据不足即放行）。</p>
+  <table>
+    <tr><th>层</th><th>文件</th><th>职责</th><th>拦什么</th></tr>
+    <tr><td><strong>L0</strong></td><td><code>sdk/go2/go2_sport_worker.cpp</code></td><td>固件板载避障开关</td><td>Nav2 接管前关板载避障、结束后恢复，恢复失败即报错</td></tr>
+    <tr><td><strong>L1</strong></td><td><code>scripts/go2/explore/nav2.py</code></td><td>Nav2 速度契约 + 斜坡</td><td>非法/超限速度、转向扫过障碍</td></tr>
+    <tr><td><strong>L2</strong></td><td><code>scripts/go2/explore/planner.py</code></td><td>footprint / 扫掠检查</td><td>转向扫过占用格、扫掠区未知格缺射线</td></tr>
+    <tr><td><strong>L3</strong></td><td><code>scripts/go2/explore/slam.py</code></td><td>SLAM 停车检查</td><td>缺新鲜点云、扫掠区无射线/有占据格</td></tr>
+    <tr><td><strong>L4</strong></td><td><code>scripts/go2/control/guard.py</code></td><td>近场护栏</td><td>近场回波 &lt; 限位、前方测距、姿态/电量/手柄</td></tr>
+    <tr><td><strong>L5</strong></td><td><code>scripts/go2/control/tracking.py</code></td><td>连续跟踪监督</td><td>位移/漂移/转向与指令不符、越界、停车确认</td></tr>
+    <tr><td><strong>L6</strong></td><td><code>scripts/go2/explore/nav2.yaml</code></td><td>Nav2 costmap + RPP</td><td>碰撞预测（2s 前瞻）、膨胀代价</td></tr>
+    <tr><td><strong>L7</strong></td><td><code>drive.py / motion.py / mission.py / worker.py</code></td><td>驱动入口 + 任务级</td><td>双控禁止、未确认净空、通道占用</td></tr>
+    <tr><td><strong>L8</strong></td><td>robonix 部署 <code>go2_chassis</code>（真机）</td><td>底盘 provider</td><td>allowed_modes / operator_present / safety_ack / 速度上限</td></tr>
+  </table>
+  <div class="callout info"><b>异常类型：</b><code>Obstructed</code>（存在障碍）、<code>Unobserved</code>（盲区无有效证据，属 <code>AwaitClearance</code> 子类，等新回波后可恢复）、<code>AwaitClearance</code>（近场可清除）、<code>MotionPause</code>、<code>StaleMap</code>（SLAM 数据缺失/超时）、<code>RuntimeError</code>（状态非法）。</div>
+</section>
+
+<section class="card" id="s2">
+  <h2>2. L0 · Unitree SDK 板载避障</h2>
+  <p>文件 <code>sdk/go2/go2_sport_worker.cpp</code>，使用 <code>unitree/robot/go2/obstacles_avoid/obstacles_avoid_client.hpp</code> 的 <code>ObstaclesAvoidClient</code>。</p>
+  <div class="layer">
+    <h3>Nav2Avoidance::prepare()</h3>
+    <p>Nav2 跟踪开始前，读板载避障开关；若原本开启，则 <code>SwitchSet(false)</code> 关掉（把避障职责交给 Nav2），并读回校验。</p>
+    <pre><code>client_.SwitchSet(false);       // 关闭板载避障
+read("verify", enabled) && !enabled  // 必须确认已关，否则 prepare 失败</code></pre>
+  </div>
+  <div class="layer">
+    <h3>Nav2Avoidance::restore()</h3>
+    <p>跟踪结束后 <code>SwitchSet(true)</code> 恢复板载避障，读回校验。</p>
+    <pre><code>const bool restored = !avoidance || avoidance->restore();
+if (!restored)  /* 打印 GO2_AVOIDANCE restore 失败，退出码非 0 */</code></pre>
+  </div>
+  <p>上层 <code>tracking.py</code> 会检查 SDK 输出里是否出现 <code>AVOID_RESTORE_FAILED</code>，出现即报错「已停车，但未确认 GO2 板载避障恢复」。</p>
+</section>
+
+<section class="card" id="s3">
+  <h2>3. L1 · Nav2 速度契约与斜坡限速</h2>
+  <p>文件 <code>scripts/go2/explore/nav2.py</code>。</p>
+  <div class="layer">
+    <h3>velocity() — 非法/超限速度</h3>
+    <pre><code>def velocity(msg, max_speed=TRACK_MAX_V):
+    x, w = msg.linear.x, msg.angular.z
+    if (not math.isfinite(x) or not math.isfinite(w) or not 0 <= x <= TRACK_MAX_V
+            or any(v != 0 for v in (msg.linear.y, msg.linear.z, msg.angular.x, msg.angular.y))):
+        raise RuntimeError("Nav2 输出了无效或不支持的速度")
+    ratio = max(1., abs(w) / TRACK_MAX_W, x / max_speed)
+    return x / ratio, w / ratio   # 按比例缩放，保持曲率</code></pre>
+    <p>只接受纯前向线速度 + 纯偏航角速度（不允许横移 / 纵向角速度），线速度 ≤ 0.25、角速度 ≤ 0.40。</p>
+  </div>
+  <div class="layer">
+    <h3>pivot_command() / ramp() — 斜坡限速</h3>
+    <pre><code># 静止转向：角加速度斜坡 TRACK_ACCEL_W = 0.80 rad/s²
+limit = start + TRACK_ACCEL_W * min(.05, max(0., dt))
+# 曲线：线加速度 TRACK_ACCEL_V = 0.30 m/s²，角加速度 0.80 rad/s²
+limit = previous[0] + TRACK_ACCEL_V*dt
+angular = (abs(previous[1]) if w*previous[1] > 0 else 0.) + TRACK_ACCEL_W*dt</code></pre>
+    <p>注释明确：<strong>不放大请求、不改变曲率、不延迟停车</strong>——停止/减速立即生效。</p>
+  </div>
+  <div class="layer">
+    <h3>turn_blocked() — 转向扫过障碍</h3>
+    <pre><code>def turn_blocked(self, grid, pose):
+    from .planner import turn_touches_obstacle
+    return bool(self.path and self.alignment and turn_touches_obstacle(grid, pose, self.path, *self.alignment))</code></pre>
+    <p>在 <code>mission.py:62</code> 被调用：转向前先用 <code>turn_touches_obstacle</code> 预判车身能否转过去，转不过去就不选这个 frontier。</p>
+  </div>
+</section>
+
+<section class="card" id="s4">
+  <h2>4. L2 · 探索规划器 footprint / 转向检查</h2>
+  <p>文件 <code>scripts/go2/explore/planner.py</code>。</p>
+  <div class="layer">
+    <h3>_clearance() — 障碍距离</h3>
+    <pre><code>def _clearance(free, res):
+    """Distance to blocked cell rectangles, including map edges, capped at 0.8 m."""</code></pre>
+    <p>候选 frontier 的净空距离，封顶 0.8 m；<code>greedy_score()</code> 里按 <code>min(clearance, .8)/.8</code> 加权——净空越小，frontier 越不被优先选。</p>
+  </div>
+  <div class="layer">
+    <h3>_pivot() — 观察转向候选</h3>
+    <pre><code>blocked = occupied | unknown
+for direction, action in ((1, "turn-left"), (-1, "turn-right")):
+    gap = pivot_gap(x[blocked], y[blocked], direction, pad)
+    if np.any(gap <= 0):
+        continue   # 转向扫过占用/未知格，这个方向被排除</code></pre>
+    <p>把未知格也当 blocked（<code>occupied | unknown</code>），用 <code>pivot_gap</code> 校验转向净空。</p>
+  </div>
+  <div class="layer">
+    <h3>turn_touches_obstacle() — 转向碰占用格</h3>
+    <pre><code>angle = math.remainder(atan2(...) - yaw, tau)
+if abs(angle) <= threshold: return False
+# 采样转向角，用 body_distance 判断转过去是否碰到占用格（gap <= MARGIN + pad）</code></pre>
+    <p>注释：<strong>「只用来给 frontier 排序，绝不扫清未知空间、绝不放行指令」</strong>——真正的放行在 <code>sweep_clear</code>。</p>
+  </div>
+  <div class="layer">
+    <h3>sweep_clear() — 0.6 秒扫掠区检查（本案例的核心）</h3>
+    <p>检查「接下来 0.6 秒」padded footprint 扫过的区域，对照原始栅格。真实新射线可以在栅格更新前消掉未知格；但实际占据始终优先。</p>
+    <pre><code>def sweep_clear(grid, pose, v, w, *, confirmed_origin=None, observed=None, conflict=None):
+    # 取机器人周围 .75 m 的 patch
+    occupied = patch[j, i] > 0
+    # 转向 (w != 0)：13 个采样点（t=0..0.6s，步长 .05s）旋转 footprint
+    for index in range(13):
+        t = index*.05
+        angle = w*t
+        swept |= touches(u*(a-tx)+z*(b-ty), u*(b-ty)-z*(a-tx), extra)
+    swept &= occupied | outside           # 只在「占用 或 当前 footprint 之外」的区域要求证据
+    remaining = swept & check
+    if np.any(remaining & occupied):      return blocked(remaining & occupied, "occupied")
+    if observed is not None:
+        coverage = np.asarray(observed(a[remaining], b[remaining], res), dtype=bool)
+        if coverage.all(): return True
+        remaining[np.flatnonzero(remaining)] = ~coverage
+    return blocked(remaining, "unknown")</code></pre>
+    <ul>
+      <li>转向时 <code>check = occupied | ~confirmed</code>：车身扫到的、且在初始确认圆盘之外的格子必须提供证据。</li>
+      <li>未知格（值 <code>-1</code>）需要 <code>observed</code>（实时射线）穿过它才算已清除；否则落入 <code>remaining</code>，返回 <code>blocked(..., "unknown")</code>。</li>
+      <li>这就是「左后方未知格被判为缺少射线」的来源——见 <a href="#s12">§12 案例</a>。</li>
+    </ul>
+  </div>
+</section>
+
+<section class="card" id="s5">
+  <h2>5. L3 · SLAM 停车检查</h2>
+  <p>文件 <code>scripts/go2/explore/slam.py</code>。</p>
+  <div class="layer">
+    <h3>check_clearance() — 运动前新鲜点云</h3>
+    <pre><code>values = [row[action] for t, row in self._near if now-t <= .4]
+if len(values) < 2 or now-self._near[-1][0] > .25:
+    raise StaleMap("运动前缺少连续新鲜点云")
+# 转向 → check_pivot；前进 → check_forward_scans；否则 → check_range</code></pre>
+  </div>
+  <div class="layer">
+    <h3>check_motion_ready() — SLAM 就绪</h3>
+    <pre><code>if self._correction_fault and not self.tracking: raise RuntimeError(...)
+if self.pose is None or self.grid is None or self._match_count < 2:
+    raise RuntimeError("SLAM 尚无连续匹配，禁止移动")</code></pre>
+  </div>
+  <div class="layer">
+    <h3>check_sweep() — 扫掠区停车（本案例的抛出点）</h3>
+    <pre><code>def check_sweep(self, v, w):
+    from .planner import sweep_clear
+    if self._correction_fault: raise Obstructed(self._correction_fault)
+    for stamp, _, _, nearby in self._recent:
+        if now-stamp <= .4: check_arc(nearby, v, w)      # 先做近场曲线检查
+    origin = self.map_pose(self.confirmed_odom)
+    conflict = {}
+    if not sweep_clear(self.grid, self.pose, v, w, confirmed_origin=origin,
+                       observed=self._ray_coverage, conflict=conflict):
+        detail = f"格 ({conflict['col']},{conflict['row']}) 值 {conflict['value']}，base_link x={conflict['x']:.3f} y={conflict['y']:.3f}"
+        if conflict["kind"] == "unknown":
+            raise Unobserved(f"机身扫掠区缺少有效射线，{detail}")
+        raise Obstructed(f"机身扫掠区存在占据格，{detail}")</code></pre>
+  </div>
+  <div class="layer">
+    <h3>_ray_coverage() — 只有真实射线能覆盖未知格</h3>
+    <pre><code>def _ray_coverage(self, x, y, resolution):
+    """Only real rays crossing each unknown cell can cover a lagging grid."""
+    # 对每个未知格：反算其在最近 0.25s 内某帧射线的 beam 索引
+    # seen |= (np.isfinite(reach) & (reach > distance+res/√2) & (error < res/2))
+    # 即：必须有一束真实射线「穿过」该格，才视为已覆盖</code></pre>
+    <p>关键语义：<strong>栅格可能滞后于实时雷达</strong>。只有真实射线穿越过未知格，才能证明那里是空的；否则宁可停车等新射线。</p>
+  </div>
+</section>
+
+<section class="card" id="s6">
+  <h2>6. L4 · 近场护栏 guard.py</h2>
+  <p>文件 <code>scripts/go2/control/guard.py</code>，用里程计 + 最近扫描直接判近场。</p>
+  <div class="layer">
+    <h3>check_range() — 近场距离限位</h3>
+    <pre><code>limit = (FORWARD_LIMIT_M if action in ("forward","backward") else
+         TURN_RADIUS_M if action.startswith("turn-") else .56)
+if ranges[action] < limit:
+    raise Obstructed(f"{action} 近场回波 {ranges[action]:.3f} m，停止")
+if ranges[action] == math.inf and not operator_clear:
+    raise Unobserved(f"{action} 方向无有效回波，需要现场检查盲区")</code></pre>
+    <p>前进/后退限 0.72 m；转向限 0.58 m（外接圆）；侧向平移限 0.56 m。</p>
+  </div>
+  <div class="layer">
+    <h3>check_pivot() — 转向扫过近场回波</h3>
+    <pre><code>if math.hypot(u, v) <= TURN_RADIUS_M: points.append((u, v))
+...
+if not np.all(gap > 0):
+    raise Obstructed(f"{action} 转向扫过近场回波，停止")</code></pre>
+  </div>
+  <div class="layer">
+    <h3>check_arc() — 曲线行进近场</h3>
+    <pre><code># 前向曲线 0.6s 内，四角扫过的矩形范围内有近场回波即拦
+if any(-extent <= x <= extent+.6*v and abs(y) <= side for x, y in points):
+    raise Obstructed("曲线行进范围内有近场回波")</code></pre>
+  </div>
+  <div class="layer">
+    <h3>check_forward_scans() — 前方测距</h3>
+    <pre><code>if not math.isfinite(distance) or distance <= 0: raise RuntimeError("前方测距无效")
+if distance >= FORWARD_LIMIT_M: clear += 1
+hits.append((distance, xy))
+if hits:
+    if len(hits) == 1 and xy is not None: raise AwaitClearance(...)   # 单帧可清除
+    raise Obstructed(...)                                             # 多帧持续 → 阻塞
+if clear < 2: raise Unobserved("前方有效新扫描不足")</code></pre>
+    <p>单帧命中只触发 <code>AwaitClearance</code>（可等待清除后恢复）；多帧命中才 <code>Obstructed</code>。</p>
+  </div>
+  <div class="layer">
+    <h3>check_health() — 姿态 / 电量 / 手柄</h3>
+    <pre><code>if sport.mode not in allowed_modes or sport.error_code not in allowed_markers: raise
+if not (.24 <= body_height <= .40 and abs(roll)<.24 and abs(pitch)<.24): raise "机身高度或倾角异常"
+if not 20 <= soc <= 100 or len(motor_state) < 12: raise "电量或关节反馈异常"
+if 关节温度>=65 或通信异常: raise
+if remote_active(wireless_remote): raise "检测到手柄接管"</code></pre>
+  </div>
+  <div class="layer">
+    <h3>plan() — 短动作限幅</h3>
+    <pre><code>if not 0.2 <= duration <= 1.5 or not 0 < speed <= (0.25 if turn else 0.12): raise "速度或时长超限"
+if speed*duration > (0.25 if turn else 0.10): raise "单段名义上限"</code></pre>
+  </div>
+</section>
+
+<section class="card" id="s7">
+  <h2>7. L5 · 连续跟踪监督 tracking.py</h2>
+  <p>文件 <code>scripts/go2/control/tracking.py</code>。</p>
+  <table>
+    <tr><th>条件</th><th>触发</th></tr>
+    <tr><td>SDK 未确认停车 / 里程计未静止</td><td><code>RuntimeError("跟踪缺少 SDK 停车或里程计静止确认")</code></td></tr>
+    <tr><td>SDK 输出 <code>AVOID_RESTORE_FAILED</code></td><td><code>RuntimeError("已停车，但未确认 GO2 板载避障恢复")</code></td></tr>
+    <tr><td>位移/漂移/转向与指令不符</td><td><code>RuntimeError("跟踪实际位移、漂移或转向与指令不符")</code></td></tr>
+    <tr><td>里程计越界持续 / 位移不符 / 采样不足</td><td><code>RuntimeError("…禁止重试")</code></td></tr>
+    <tr><td>停车后未恢复连续有效回波</td><td><code>Unobserved("停车后未恢复连续有效回波")</code></td></tr>
+    <tr><td>设置板载避障期间底盘/控制权变化</td><td><code>RuntimeError("设置 GO2 板载避障期间底盘或控制权发生变化")</code></td></tr>
+  </table>
+  <div class="callout warn"><b>send() 的中断语义：</b>错过一次扫描就 <code>_dispatch(0., 0.)</code> 停车；只有新的一帧 Nav2 采样 + 连续有效回波才能恢复。超 2 秒仍无新回波 → <code>Unobserved</code>。</div>
+</section>
+
+<section class="card" id="s8">
+  <h2>8. L6 · Nav2 costmap + RPP</h2>
+  <p>文件 <code>scripts/go2/explore/nav2.yaml</code>（部署侧另有 <code>nav2_params_go2.yaml</code>）。</p>
+  <div class="layer">
+    <h3>RPP 控制器碰撞预测</h3>
+    <pre><code>use_collision_detection: true
+max_allowed_time_to_collision_up_to_carrot: 2.0      # 前瞻 2s 预测碰撞
+use_cost_regulated_linear_velocity_scaling: true      # 随代价降速
+inflation_cost_scaling_factor: 3.0
+cost_scaling_dist: 0.6
+use_rotate_to_heading: true
+rotate_to_heading_min_angle: 0.24
+rotate_to_heading_angular_vel: 0.22</code></pre>
+  </div>
+  <div class="layer">
+    <h3>costmap 膨胀</h3>
+    <pre><code>footprint: "[[0.40,0.25],[0.40,-0.25],[-0.40,-0.25],[-0.40,0.25]]"   # 0.80×0.50
+footprint_padding: 0.05
+obstacles: topic=scan, obstacle_max_range=6.0(全局)/2.4(局部), marking+clearing
+inflation: inflation_radius=0.80, cost_scaling_factor=3.0</code></pre>
+  </div>
+</section>
+
+<section class="card" id="s9">
+  <h2>9. L7 · 驱动入口 + 任务级护栏</h2>
+  <table>
+    <tr><th>文件</th><th>条件</th><th>异常</th></tr>
+    <tr><td><code>scripts/go2/drive.py:43</code></td><td>SDK 已被其他控制器占用</td><td><code>RuntimeError("SDK 已被其他控制器占用，禁止双控")</code></td></tr>
+    <tr><td><code>scripts/go2/drive.py:49</code></td><td>未确认现场净空</td><td><code>RuntimeError("未确认现场净空")</code></td></tr>
+    <tr><td><code>scripts/go2/motion.py:35</code></td><td>首测前底盘适配器 / 速度通道占用</td><td><code>RuntimeError</code></td></tr>
+    <tr><td><code>scripts/go2/explore/mission.py:62</code></td><td><code>nav.turn_blocked(...)</code> 转向碰障碍</td><td>跳过该 frontier</td></tr>
+    <tr><td><code>scripts/go2/explore/mission.py:129</code></td><td><code>slam.check_clearance("forward")</code></td><td><code>StaleMap</code> / 近场</td></tr>
+    <tr><td><code>scripts/go2/explore/worker.py</code></td><td>停车后无新点云匹配、探索超时、录制器退出</td><td><code>RuntimeError</code></td></tr>
+    <tr><td><code>scripts/go2/explore/worker.py</code></td><td><code>--confirm-clear</code> 未确认现场净空</td><td>不启动</td></tr>
+  </table>
+  <p><code>worker.py</code> 的 <code>--confirm-clear</code> 是「现场净空确认」总开关：探索全程要求操作员先确认现场无人/无障碍，否则不武装。</p>
+</section>
+
+<section class="card" id="s10">
+  <h2>10. L8 · Robonix 底盘 go2_chassis（真机）</h2>
+  <p>文件在机器狗部署 <code>deployments/default/packages/go2_chassis</code>（当前失联，内容据 manifest 与 <code>safety_guard.hpp</code> 记录）。</p>
+  <table>
+    <tr><th>项</th><th>值</th></tr>
+    <tr><td>运动放行</td><td><code>allow_motion</code> / <code>operator_present</code> / <code>safety_ack</code> 三闸齐开</td></tr>
+    <tr><td>允许模式</td><td><code>allowed_modes</code>（哨兵 <code>[255]</code>，仅完整只读审计后可替换）</td></tr>
+    <tr><td>速度上限</td><td>线 0.25 m/s · 角 0.40 rad/s</td></tr>
+    <tr><td>加速度上限</td><td>线 0.30 m/s² · 角 0.80 rad/s²</td></tr>
+    <tr><td>超时</td><td>command_timeout 0.25 s · state_timeout 0.20 s</td></tr>
+    <tr><td>固件状态</td><td>opaque firmware state marker（EDU 固件不可读，需显式放行）</td></tr>
+  </table>
+  <div class="callout danger"><b>fail-closed：</b>任何一闸未放行、固件状态标记未在允许列表、或底盘无有效反馈，provider 一律不发速度指令。</div>
+</section>
+
+<section class="card" id="s11">
+  <h2>11. 关键常量汇总</h2>
+  <table>
+    <tr><th>常量</th><th>值</th><th>含义</th></tr>
+    <tr><td><code>HALF_LENGTH / HALF_WIDTH</code></td><td>0.40 / 0.25 m</td><td>footprint 半长/半宽（soma.yaml 同源）</td></tr>
+    <tr><td><code>MARGIN</code></td><td>0.05 m</td><td>Nav2 轴 padding</td></tr>
+    <tr><td><code>TURN_DRIFT_M</code></td><td>0.035 m</td><td>转向中心漂移</td></tr>
+    <tr><td><code>TURN_RADIUS_M</code></td><td>0.58 m</td><td>转向外接圆半径 = ceil(hypot(0.45,0.30)+0.035)</td></tr>
+    <tr><td><code>FORWARD_LIMIT_M</code></td><td>0.72 m</td><td>前进/后退近场限位</td></tr>
+    <tr><td><code>CORRIDOR_HALF_WIDTH_M</code></td><td>0.36 m</td><td>前进走廊半宽</td></tr>
+    <tr><td><code>TRACK_MAX_V / TRACK_MAX_W</code></td><td>0.25 / 0.40</td><td>跟踪线/角速度上限</td></tr>
+    <tr><td><code>TRACK_ACCEL_V / TRACK_ACCEL_W</code></td><td>0.30 / 0.80</td><td>跟踪线/角加速度斜坡</td></tr>
+    <tr><td><code>FEEDBACK_MAX_V / FEEDBACK_MAX_W</code></td><td>0.30 / 0.55</td><td>里程计反馈速度峰值判据</td></tr>
+    <tr><td><code>LIDAR_X</code></td><td>0.28216 m</td><td>UTLidar 在 cloud_base 的原点（自滤波用）</td></tr>
+    <tr><td>body_mask 半长/半宽</td><td>0.35 / 0.22 m</td><td>自滤波车身掩模（base_link）</td></tr>
+    <tr><td>sweep_clear 采样</td><td>13 × 0.05 s = 0.6 s</td><td>转向扫掠前瞻时长</td></tr>
+    <tr><td>_ray_coverage 时间窗</td><td>0.25 s</td><td>实时射线覆盖判据窗口</td></tr>
+  </table>
+</section>
+
+<section class="card" id="s12">
+  <h2>12. 案例：sweep_clear「缺少射线」停车</h2>
+  <p>现象：<strong>转到约 39° 时，planner.py 的 <code>sweep_clear</code> 把左后方 (−0.496, 0.239) m 的未知格判为缺少射线，由 slam.py 的 <code>check_sweep</code> 请求停车。</strong></p>
+
+  <h3>12.1 调用链</h3>
+  <pre><code>mission.py / worker.py
+  └─ slam.check_sweep(v, w)                      # slam.py:592
+       ├─ check_arc(nearby, v, w)                # 先查近场曲线（L4）
+       └─ planner.sweep_clear(grid, pose, v, w, confirmed_origin=…,
+                              observed=_ray_coverage, conflict={})
+            ├─ 13 个采样点旋转 footprint（0→0.6s）
+            ├─ swept &= occupied | outside        # 扫到且在当前 footprint 之外的格子
+            ├─ remaining = swept & check          # check = occupied | ~confirmed
+            ├─ 有 occupied → blocked(..., "occupied")
+            └─ 无 occupied 但有 unknown 且射线没穿过 → blocked(..., "unknown")</code></pre>
+
+  <h3>12.2 为什么 (−0.496, 0.239) 这个未知格会拦住转向</h3>
+  <ol>
+    <li>该格在 base_link 左后方，是栅格里的 <strong>未知格</strong>（值 −1，slam_toolbox 还没建出来）。</li>
+    <li>原地转向时，车身对角线（半长 0.40 + 半宽 0.25 + margin）扫过一个半径约 0.58 m 的圆，左后方的这个点（到中心距离 ≈ 0.55 m）恰好落在扫掠区内。</li>
+    <li><code>sweep_clear</code> 对转向要求「<strong>当前 footprint 之外的扫掠区必须提供证据</strong>」：要么是 occupied（直接拦），要么是未知格被实时射线穿过（证明空）。</li>
+    <li><code>_ray_coverage</code> 去最近 0.25 s 的扫描里反查该格的 beam——但左后方是<strong>雷达盲区</strong>（UTLidar 朝前），没有一束射线穿过它 → <code>coverage=False</code>。</li>
+    <li>于是 <code>remaining</code> 里还留着这个未知格，<code>blocked(..., "unknown")</code> → <code>check_sweep</code> 抛 <code>Unobserved("机身扫掠区缺少有效射线，格(col,row) 值 -1，base_link x=-0.496 y=0.239")</code>。</li>
+  </ol>
+
+  <div class="callout info"><b>这是设计行为，不是 bug：</b>「未知格 + 无真实射线证明它空」时，宁可停车等新射线，也不假设它是空的转过去。真正的问题是<strong>左后盲区无法被当前雷达覆盖</strong>——只要车身在这个方向转，未知格就永远缺射线，转向会被持续卡住。</div>
+
+  <h3>12.3 可能的处理方向（供参考，非建议直接改）</h3>
+  <ul>
+    <li><strong>先转小角度 / 先前进一段</strong>，让雷达有机会把左后未知格扫成 free，再转大角。</li>
+    <li>把「已确认的起始姿态后盲区」纳入 <code>confirmed_origin</code> 的放行逻辑（<code>_pivot</code> 里已有 <code>unknown &= x+pad >= 0</code> 只放行正后方盲区，左后侧仍不放行）。</li>
+    <li>确认 <code>sweep_clear</code> 的 <code>outside</code> / <code>check</code> 掩模在「左后方」是否本应被 <code>confirmed_origin</code> 覆盖但被坐标换算或 drift 判断排除。</li>
+  </ul>
+  <div class="callout warn"><b>不要直接放宽：</b>把 unknown 当 free 会让真障碍混过去；把转向外接圆半径调小会压缩安全余量。应先定位「这个未知格为什么不在 confirmed 圆盘内 / 为什么雷达覆盖不到」，再做针对性调整。</div>
+</section>
+
+<footer>GO2 碰撞拦截与移动阻塞控制 · 代码 scripts/go2/ + sdk/go2/ · 生成时间 2026-12-18</footer>
+</div>
+</body>
+</html>

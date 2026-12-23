@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GO2 巡检场景录制方案</title>
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --panel: #ffffff;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --code-bg: #f3f4f6;
+    --code-text: #111827;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --warn-bg: #fffbeb;
+    --danger: #dc2626;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1115;
+      --panel: #161a20;
+      --text: #e5e7eb;
+      --muted: #9aa2ad;
+      --border: #2a3038;
+      --accent: #60a5fa;
+      --accent-soft: #12233a;
+      --code-bg: #1c2128;
+      --code-text: #e5e7eb;
+      --ok: #4ade80;
+      --warn: #fbbf24;
+      --warn-bg: #2a2110;
+      --danger: #f87171;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1115;
+    --panel: #161a20;
+    --text: #e5e7eb;
+    --muted: #9aa2ad;
+    --border: #2a3038;
+    --accent: #60a5fa;
+    --accent-soft: #12233a;
+    --code-bg: #1c2128;
+    --code-text: #e5e7eb;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --warn-bg: #2a2110;
+    --danger: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    line-height: 1.7;
+    font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+
+  header.hero {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 28px 28px 22px;
+    margin-bottom: 22px;
+  }
+  header.hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.3; }
+  header.hero .sub { color: var(--muted); font-size: 14px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .chip {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+  }
+  .chip.acc { border-color: var(--accent); color: var(--accent); }
+
+  .toc {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 22px; margin-bottom: 22px;
+  }
+  .toc h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .toc ol { margin: 0; padding-left: 20px; }
+  .toc li { margin: 4px 0; }
+  .toc a { color: var(--accent); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+
+  section.card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 24px 28px; margin-bottom: 18px;
+  }
+  h2 { font-size: 20px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 20px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 24px; }
+  li { margin: 4px 0; }
+  strong { font-weight: 600; }
+  a { color: var(--accent); }
+  code {
+    font-family: var(--mono); font-size: 13px;
+    background: var(--code-bg); color: var(--code-text);
+    padding: 1px 6px; border-radius: 5px;
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; font-size: 13px; }
+
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+  th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); font-weight: 600; }
+  td code { font-size: 12px; }
+
+  .callout { border-radius: 10px; padding: 12px 16px; margin: 12px 0; font-size: 14px; border: 1px solid; }
+  .callout.warn { background: var(--warn-bg); border-color: var(--warn); }
+  .callout.warn b { color: var(--warn); }
+  .callout.info { background: var(--accent-soft); border-color: var(--accent); }
+  .callout.info b { color: var(--accent); }
+
+  .tag { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 4px; margin-left: 6px; vertical-align: middle; }
+  .tag.ok { background: rgba(22,163,74,.12); color: var(--ok); }
+  .tag.todo { background: rgba(217,119,6,.14); color: var(--warn); }
+
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 20px; }
+  @media (max-width: 640px) {
+    .wrap { padding: 16px 16px 60px; }
+    section.card, header.hero { padding: 18px 16px; }
+    h1 { font-size: 22px; }
+  }
+  @media print {
+    body { background: #fff; color: #000; }
+    section.card, header.hero, .toc { border-color: #ccc; box-shadow: none; }
+    .toc { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>GO2 巡检场景录制方案</h1>
+  <div class="sub">面向具身智能记忆评测基准（ScribeMem-Bench）的 Unitree GO2 多模态巡检数据集采集方案 · 数据集格式对齐 <code>memory-dataset-record</code> 仓库</div>
+  <div class="meta-row">
+    <span class="chip">平台：Unitree GO2（Jetson 板载）</span>
+    <span class="chip">Robonix 1.1.0-beta.1</span>
+    <span class="chip">ROS2 Humble</span>
+    <span class="chip acc">待审阅</span>
+  </div>
+</header>
+
+<nav class="toc">
+  <h2>目录</h2>
+  <ol>
+    <li><a href="#s1">目标与总体流程</a></li>
+    <li><a href="#s2">数据集格式（对齐仓库）</a></li>
+    <li><a href="#s3">GO2 传感器与话题映射</a></li>
+    <li><a href="#s4">初始化地形（建图，一次性）</a></li>
+    <li><a href="#s5">巡检点移动</a></li>
+    <li><a href="#s6">一次完整巡检的录制流程</a></li>
+    <li><a href="#s7">提取与后处理管线</a></li>
+    <li><a href="#s8">需改造的脚本（Lite3 → GO2）</a></li>
+    <li><a href="#s9">待真机确认清单</a></li>
+  </ol>
+</nav>
+
+<section class="card" id="s1">
+  <h2>1. 目标与总体流程</h2>
+  <p>用 GO2 机器狗在真实物理环境中录制<strong>多模态巡检视频流</strong>（RGB / 深度 / LiDAR / 里程计 / TF / IMU），产出结构化记忆数据集，供 ScribeMem-Bench 记忆系统评测使用。数据集目录、字段与命名<strong>完全对齐</strong>已拉取的 <code>memory-dataset-record</code> 仓库，仅把「Deep Robotics Lite3」的传感器话题与建图/巡检方式替换为 GO2。</p>
+  <div class="callout info"><b>总体链路：</b>初始化地形（建图）→ 定义巡检点 → 启动定位 + 记忆服务 → 按巡检点走线并录制 rosbag2 → 停录抓 Ground Truth 快照 → 提取/编码/生成记忆节点 → 上传归档。</div>
+  <p>其中「初始化地形」只做一次；「巡检点移动 + 录制」是每次巡检 session 的重复执行部分。</p>
+</section>
+
+<section class="card" id="s2">
+  <h2>2. 数据集格式（对齐仓库）</h2>
+  <p>数据分两层：<code>raw/</code> 保存原始 rosbag2（不修改），<code>datasets/</code> 保存提取后的最终数据集。目录结构如下（与仓库 <code>docs/方案/2-采集方案.md</code> 一致）：</p>
+<pre><code>raw/session_XXX/                     # 原始 rosbag2 + 元信息
+  ├── metadata.yaml  +  *.db3
+  ├── meta.yaml                      # 自动生成的录制元信息模板
+  └── memory/                        # memory service 巡检记忆
+      ├── graph_store.json
+      └── images/
+
+datasets/scenes1/                    # 场景（多 session 共享）
+  ├── bgs/
+  │   ├── layout.png                 # 地图背景图（含区域/路线标注）
+  │   └── scene.yaml                 # 场景定义：区域、房间、巡检路线/巡检点
+  └── session_XXX/
+      ├── images/  depth/  lidar/            # 传感器帧
+      ├── images_index.csv  depth_index.csv  # 帧索引
+      ├── odometry.csv                       # 里程计
+      ├── base_link_pose.csv                 # 合成轨迹（map 坐标系）
+      ├── tf_trajectory.csv                  # TF 轨迹
+      ├── memory_nodes.json                  # 记忆节点
+      ├── objects.yaml                       # 目标物体标注
+      ├── camera_calib.yaml                  # 相机标定
+      ├── meta.yaml  dataset_manifest.yaml   # 元数据 / 清单
+      └── videos/
+          ├── rgb_main.mp4          # RGB H.264
+          ├── depth_aligned.mkv     # 深度 FFV1 无损（训练用）
+          └── depth_preview.mp4     # 深度 Turbo 热力图预览（给人看）</code></pre>
+
+  <h3>2.1 传感器通道（每 session 必录）</h3>
+  <table>
+    <tr><th>通道</th><th>用途</th><th>产物</th></tr>
+    <tr><td>RGB 图像</td><td>视觉观测 / 训练</td><td><code>images/</code> + <code>rgb_main.mp4</code></td></tr>
+    <tr><td>深度图</td><td>空间距离 / 训练（无损）</td><td><code>depth/</code> + <code>depth_aligned.mkv</code></td></tr>
+    <tr><td>LiDAR 点云</td><td>3D 空间结构</td><td><code>lidar/*.pcd</code></td></tr>
+    <tr><td>里程计</td><td>轨迹 / 位姿</td><td><code>odometry.csv</code></td></tr>
+    <tr><td>TF / TF_static</td><td>坐标变换</td><td><code>tf_trajectory.csv</code>、<code>base_link_pose.csv</code></td></tr>
+    <tr><td>IMU</td><td>姿态校验（可选）</td><td>（并入位姿）</td></tr>
+    <tr><td>相机内参 camera_info</td><td>离线可复现标定</td><td><code>camera_calib.yaml</code></td></tr>
+  </table>
+
+  <h3>2.2 记忆节点 schema（<code>memory_nodes.json</code>）</h3>
+  <p>由 memory service 在巡检中自动记录，再经 <code>convert_memory_nodes.py</code> 转为目标 schema。核心字段：</p>
+  <pre><code>node_id, node_type, timestamp/ts, start_ts, end_ts,
+tx/ty/tz + qx/qy/qz/qw  (位姿), camera_pose, camera_params(fx/fy/cx/cy…),
+image_refs, depth_refs, video_clip_refs,
+summary_zh, summary_en, intent_zh/intent_en,
+tags, tag_classification, objects_present, object_detection,
+scene_type, task_type, action_type, access_count, confidence_flags, causal_chain</code></pre>
+</section>
+
+<section class="card" id="s3">
+  <h2>3. GO2 传感器与话题映射</h2>
+  <p>把仓库里的 Lite3 话题替换为 GO2 对应话题。下表为<strong>预期映射</strong>，以真机 <code>ros2 topic list</code> 为准（见 <a href="#s9">§9 待确认清单</a>）。</p>
+  <table>
+    <tr><th>通道</th><th>仓库（Lite3）话题</th><th>GO2 话题（预期）</th><th>备注</th></tr>
+    <tr><td>RGB</td><td><code>/camera/color/image_raw</code></td><td><code>/camera/color/image_raw</code>（D435i）<br>或 <code>/camera/front/image_raw</code>（鱼眼）</td><td>GO2 底座鱼眼为广角 RGB，无深度</td></tr>
+    <tr><td>RGB 内参</td><td><code>/camera/color/camera_info</code></td><td><code>/camera/color/camera_info</code></td><td></td></tr>
+    <tr><td>深度</td><td><code>/camera/depth/image_raw</code></td><td><code>/camera/depth/image_rect_raw</code>（D435i）</td><td>仅 D435i 前视模块有深度</td></tr>
+    <tr><td>深度内参</td><td><code>/camera/depth/camera_info</code></td><td><code>/camera/depth/camera_info</code></td><td></td></tr>
+    <tr><td>LiDAR</td><td><code>/scanner/cloud</code></td><td><code>/utlidar/cloud</code></td><td>L1 激光雷达（Pro/EDU）</td></tr>
+    <tr><td>里程计</td><td><code>/odom</code></td><td><code>/odom</code> 或 <code>/utlidar/odom</code></td><td>LIO 里程计</td></tr>
+    <tr><td>TF</td><td><code>/tf</code> <code>/tf_static</code></td><td><code>/tf</code> <code>/tf_static</code></td><td>同名</td></tr>
+    <tr><td>IMU</td><td><code>/imu/data</code></td><td><code>/imu/data</code></td><td>或底盘低层态中的 IMU</td></tr>
+  </table>
+  <div class="callout warn"><b>关键点：</b>GO2 底座鱼眼相机<strong>没有深度</strong>。要满足「RGB + 深度」双通道，需确认前视是否装配 RealSense D435i；若没有深度相机，则深度通道降级为「可选」，并记录到 <code>meta.yaml</code> 的 <code>sensor_configs</code>。另外 <code>record-go2-front.py</code>（在机器人 <code>~/.local/share/robonix-console/</code>）已含 GO2 前视相机话题，恢复连接后优先读它确认。</div>
+</section>
+
+<section class="card" id="s4">
+  <h2>4. 初始化地形（建图，一次性）</h2>
+  <p>建图只需做一次，产出地图 + 场景定义，作为后续所有巡检的空间参考。</p>
+  <ol>
+    <li><strong>切建图模式</strong>：在 robonix manifest 里把 <code>map_mode</code> 改成 <code>mapping</code>（与仓库 Lite3 版 <code>~/robot-deep_robotics-lite3</code> 的写法对应）。</li>
+    <li><strong>启动 SLAM</strong>：<code>./start.sh</code>（启动 point-LIO / 激光 SLAM + 定位节点）。</li>
+    <li><strong>遥控慢速走一圈</strong>：sport 模式速度控制（或手柄）遥控，覆盖<strong>全部巡检路线 + 每个巡检点 + 关键房间/物体</strong>，慢速、多次往返以提高建图质量。</li>
+    <li><strong>保存地图</strong>：浏览器 <code>8091</code> 点 Save，或调用对应 ros2 service 保存（输出 PCD / occupancy grid）。</li>
+    <li><strong>切回定位模式</strong>：<code>./stop.sh</code> 后把 <code>map_mode</code> 改回 <code>localization</code>，重启加载地图。</li>
+    <li><strong>生成场景定义</strong>：在地图上标注区域/房间/巡检点，产出 <code>datasets/scenes1/bgs/layout.png</code> + <code>scene.yaml</code>（区域边界、房间名、巡检路线）。</li>
+  </ol>
+  <pre><code>cd &lt;go2-record-dir&gt;
+# manifest 里 map_mode: mapping
+./start.sh
+# 遥控慢速走一圈 → 浏览器 8091 保存地图
+./stop.sh
+# map_mode 改回 localization</code></pre>
+</section>
+
+<section class="card" id="s5">
+  <h2>5. 巡检点移动</h2>
+  <p>巡检点是「记忆节点」产生的锚点：到达后停止 → 原地旋转采集多视角 → 停留观测 → 触发记忆记录 → 前往下一点。</p>
+
+  <h3>5.1 定义巡检点</h3>
+  <p>在 <code>scene.yaml</code> 中声明巡检点列表，每个点含位姿与语义标签：</p>
+  <pre><code>waypoints:
+  - id: WP-01
+    pose: {x: 1.2, y: 0.8, yaw: 0.0}
+    label_zh: "前台"
+    room: "lobby"
+    objects: ["front_desk", "fire_ext_001"]
+  - id: WP-02
+    pose: {x: 4.6, y: -1.3, yaw: 1.57}
+    label_zh: "机房门口"
+    room: "server_room"</code></pre>
+
+  <h3>5.2 移动执行方式</h3>
+  <table>
+    <tr><th>方式</th><th>适用</th><th>说明</th></tr>
+    <tr><td>Nav2 <code>FollowWaypoints</code> / <code>NavigateToPose</code></td><td>巡检阶段（自动）</td><td>robonix 已集成 staged Nav2，cmd_vel 走 <code>/go2/staged_nav2/cmd_vel</code>；批量下发巡检点顺序导航</td></tr>
+    <tr><td>sport 模式速度控制</td><td>建图阶段（遥控）</td><td>unitree_legged_sdk 速度指令，建图时慢速走线用</td></tr>
+  </table>
+
+  <h3>5.3 单点观测动作（每巡检点固定执行）</h3>
+  <ol>
+    <li>导航到位 → 停稳（线/角速度归零）；</li>
+    <li>原地旋转（如分段 0°/90°/180°/270° 或连续 360°），采集多视角 RGB + 深度 + 点云；</li>
+    <li>面向目标物体停留 N 秒（如 5–10s），供 memory service 生成记忆节点；</li>
+    <li>记录该点 label / room / objects 到 GT（配合 <code>snapshot_ground_truth.py</code>）；</li>
+    <li>前往下一巡检点。</li>
+  </ol>
+  <div class="callout info"><b>安全限幅：</b>巡检导航设线速度 ≤ 0.5 m/s、角速度 ≤ 0.5 rad/s，避免快速转向导致点云/图像模糊。</div>
+</section>
+
+<section class="card" id="s6">
+  <h2>6. 一次完整巡检的录制流程</h2>
+  <pre><code>cd &lt;go2-record-dir&gt;
+./start.sh                          # 启动定位 + memory service
+./bin/record_session.sh             # 自动编号 001, 002, …
+./bin/record_session.sh 003 "夜间巡检"   # 指定编号 + 备注
+
+# 按 §5 顺序走完全部巡检点（Nav2 顺序导航 + 单点观测）
+# 走完 → Ctrl-C 停止录制（自动抓 GT 快照 + 拷贝 memory graph/images）
+
+./stop.sh</code></pre>
+  <p><code>record_session.sh</code> 内部自动完成：检测下一个 session 编号 → 按话题列表 <code>ros2 bag record</code> → 生成 <code>meta.yaml</code> 模板 → 抓 Ground Truth 快照 → 拷贝 memory service 的 <code>graph_store.json</code> 与图片到 <code>raw/session_XXX/memory/</code>。</p>
+  <div class="callout warn"><b>GO2 改动点：</b>话题列表、ROS distro（Humble）、RMW 实现（GO2 多为 <code>rmw_cyclonedds_cpp</code> 或 <code>rmw_fastrtps_cpp</code>，需与 <code>start.sh</code> 一致，否则录出空包）、memory service 路径（<code>/home/dog/…</code> → GO2 的 robonix 部署路径）。</div>
+</section>
+
+<section class="card" id="s7">
+  <h2>7. 提取与后处理管线</h2>
+  <p>复用仓库脚本，一键全量提取（内部 10 个 Phase）：</p>
+  <pre><code>python3 scripts/assemble_dataset.py -s 001
+python3 scripts/assemble_dataset.py -s 001 --skip-existing   # 增量
+python3 scripts/assemble_dataset.py -s 001 --only images,odom # 只提取部分
+python3 scripts/assemble_dataset.py -s 001 --scene scenes2</code></pre>
+  <table>
+    <tr><th>Phase</th><th>脚本</th><th>产物</th></tr>
+    <tr><td>1 里程计</td><td><code>extract_odom.py</code></td><td><code>odometry.csv</code></td></tr>
+    <tr><td>2 TF 轨迹</td><td><code>extract_tf.py</code></td><td><code>base_link_pose.csv</code> + <code>tf_trajectory.csv</code></td></tr>
+    <tr><td>3 图像</td><td><code>extract_images.py</code></td><td><code>images/</code></td></tr>
+    <tr><td>4 深度</td><td><code>extract_depth.py</code></td><td><code>depth/</code></td></tr>
+    <tr><td>5 点云</td><td><code>extract_lidar.py</code></td><td><code>lidar/</code></td></tr>
+    <tr><td>6 标定 + 6b 模板</td><td><code>extract_calib.py</code> + 模板拷贝</td><td><code>camera_calib.yaml</code>、<code>events.yaml</code>、<code>videos_index.csv</code>、<code>meta.yaml</code></td></tr>
+    <tr><td>7 增强</td><td>enrich_images/depth_csv</td><td>补齐索引字段</td></tr>
+    <tr><td>8 视频</td><td><code>build_videos.py</code></td><td><code>videos/*</code>（三种视频）</td></tr>
+    <tr><td>9 记忆节点</td><td><code>convert_memory_nodes.py</code> / <code>build_memory_nodes.py</code></td><td><code>memory_nodes.json</code></td></tr>
+    <tr><td>10 清单</td><td>内联</td><td><code>dataset_manifest.yaml</code></td></tr>
+  </table>
+  <p>可视化：<code>python3 scripts/visualize_dataset.py</code>；重新来过：<code>./bin/clean.sh</code>。</p>
+</section>
+
+<section class="card" id="s8">
+  <h2>8. 需改造的脚本（Lite3 → GO2）</h2>
+  <table>
+    <tr><th>文件</th><th>改动</th></tr>
+    <tr><td><code>bin/record_session.sh</code></td><td>话题列表替换为 GO2 话题（§3）；<code>RMW_IMPLEMENTATION</code> 改为 GO2 所用（cyclonedds/fastrtps）；<code>MEMORY_GRAPH</code>/<code>MEMORY_IMAGES</code> 指向 GO2 robonix memory service 路径；memory reset 端口按 GO2 实际端口</td></tr>
+    <tr><td><code>scripts/extract_*.py</code></td><td>话题名参数化，允许通过参数/配置指定 GO2 话题</td></tr>
+    <tr><td><code>templates/camera_calib.yaml</code></td><td>替换为 GO2 相机内参（D435i）与 <code>base_link → camera</code> 外参</td></tr>
+    <tr><td><code>scripts/snapshot_ground_truth.py</code></td><td>适配 GO2 的 scene/物体服务接口</td></tr>
+    <tr><td><code>scripts/convert_memory_nodes.py</code></td><td>适配 GO2 robonix memory service 的 graph_store 字段</td></tr>
+  </table>
+</section>
+
+<section class="card" id="s9">
+  <h2>9. 待真机确认清单</h2>
+  <p>当前机器人网口 <code>NO-CARRIER</code>（网线未插/未上电），以下项需恢复连接后在真机核对：</p>
+  <table>
+    <tr><th>项</th><th>确认方式</th></tr>
+    <tr><td>实际话题名</td><td><code>ros2 topic list</code> + <code>ros2 topic info &lt;topic&gt;</code></td></tr>
+    <tr><td>前视相机型号/是否有深度</td><td>读 <code>~/.local/share/robonix-console/record-go2-front.py</code>；<code>ros2 topic list | grep camera</code></td></tr>
+    <tr><td>LiDAR 型号</td><td><code>ros2 topic list | grep -iE "lidar|scan|cloud"</code></td></tr>
+    <tr><td>RMW 实现</td><td><code>echo $RMW_IMPLEMENTATION</code> / 看 <code>start.sh</code></td></tr>
+    <tr><td>map_mode 配置项名与保存方式</td><td>查 robonix manifest / 部署目录</td></tr>
+    <tr><td>Nav2 巡检接口</td><td><code>ros2 action list | grep -iE "waypoint|navigate"</code></td></tr>
+    <tr><td>memory service 端口/路径</td><td>查 robonix memory 服务配置</td></tr>
+  </table>
+  <div class="callout info"><b>下一步：</b>等你把机器人网线接上、链路起来后，我按本清单逐项在真机核对，再据此产出<strong>GO2 版可执行脚本</strong>（改好的 <code>record_session.sh</code> 与话题配置）。</div>
+</section>
+
+<footer>GO2 巡检场景录制方案 · 数据集格式对齐 memory-dataset-record · 生成时间 2026-12-12</footer>
+</div>
+</body>
+</html>

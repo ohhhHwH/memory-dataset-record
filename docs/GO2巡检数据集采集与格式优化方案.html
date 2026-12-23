@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GO2 巡检数据集采集与格式优化方案</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #182b34;
+      --muted: #4b616c;
+      --green: #145c51;
+      --paper: #fff;
+      --back: #f1f5f5;
+      --soft: #eaf4f0;
+      --line: #d6e1e5;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--back);
+      font: 16px/1.7 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 1120px; margin: auto; padding: 40px 26px 54px; }
+    h1, h2, h3 { line-height: 1.32; }
+    h1 { margin: 0 0 8px; font-size: clamp(29px, 5vw, 45px); }
+    h2 { margin: 0 0 14px; font-size: 25px; }
+    h3 { margin: 20px 0 8px; font-size: 18px; }
+    p { margin: 0 0 12px; }
+    p:last-child { margin-bottom: 0; }
+    .meta { color: var(--muted); font-size: .94rem; }
+    .summary {
+      margin: 16px 0 20px;
+      padding: 13px 17px;
+      border-left: 4px solid var(--green);
+      border-radius: 0 10px 10px 0;
+      background: var(--soft);
+    }
+    nav { display: flex; flex-wrap: wrap; gap: 6px 19px; margin-bottom: 18px; }
+    a { color: var(--green); text-underline-offset: .16em; }
+    a:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+    section {
+      margin-bottom: 16px;
+      padding: 23px 24px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--paper);
+      scroll-margin-top: 15px;
+    }
+    .table-wrap { overflow-x: auto; margin: 0 0 12px; }
+    .table-wrap:last-child { margin-bottom: 0; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    thead th { background: var(--soft); }
+    tbody th { min-width: 8em; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    ul, ol { margin: 8px 0 12px; padding-left: 1.35em; }
+    li { margin-bottom: 6px; }
+    li:last-child { margin-bottom: 0; }
+    code, pre {
+      font-family: ui-monospace, "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace;
+      font-size: .89em;
+    }
+    code { padding: .07em .28em; border-radius: 4px; background: #edf3f4; color: #194c49; overflow-wrap: anywhere; }
+    pre {
+      margin: 9px 0 14px;
+      padding: 13px 15px;
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #f5f8f9;
+      line-height: 1.55;
+    }
+    pre code { padding: 0; background: transparent; color: inherit; font-size: inherit; }
+    @media (max-width: 680px) {
+      main { padding: 25px 13px 35px; }
+      section { padding: 17px 14px; }
+      th, td { padding: 8px; }
+      .wide { min-width: 630px; }
+    }
+    @media print {
+      body { background: #fff; font-size: 11pt; }
+      main { max-width: none; padding: 0; }
+      nav { display: none; }
+      section { padding: 10px 0; border: 0; }
+      .table-wrap { overflow: visible; }
+      .wide { min-width: 0; }
+      tr, pre { break-inside: avoid; }
+      h2, h3 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>GO2 巡检数据集采集与格式优化方案</h1>
+    <p class="meta">审阅稿 · 面向 ScribeMem-Bench 的巡检记忆、时空检索和变化检测</p>
+    <p class="summary"><strong>把一次到点的观测作为首版采集和验收单元。</strong> 同一点位在基准、无变化复巡和受控变化中重复观测。每次保留真实到点位姿、观测时间、RGB 和两路点云，使变化标签能回查原始证据。</p>
+  </header>
+
+  <nav aria-label="文档目录">
+    <a href="#baseline">当前基础</a>
+    <a href="#capture">现场补采</a>
+    <a href="#pilot">试采安排</a>
+    <a href="#backfill">旧数据回补</a>
+    <a href="#schema">格式与索引</a>
+    <a href="#acceptance">验收</a>
+  </nav>
+
+  <section id="baseline">
+    <h2>当前基础</h2>
+    <p>GO2 静止短录已验证前视 RGB、自带 UniLiDAR 点云、里程计和外接 MID‑360 双通道 UDP。当前提取入口生成 RGB、主雷达 PCD、轨迹、MP4 和轨迹记忆节点。MID‑360 原始负载随原包归档，可用于补做独立点云提取。<a href="方案/5-GO2巡检录制流程.md#真机验证">现有录制流程与短录记录</a></p>
+    <p>本轮设计以会话和点位证据为主。探索会话建立可重载的地图版本。巡检会话在该版本上持续录制，用到点事件将整段原始流索引成可复查的观测窗口。旧批次的实际覆盖按各自原包和外部标注核对。<a href="GO2双雷达场景录制优化方案.html">双雷达与两类录制流程</a></p>
+  </section>
+
+  <section id="capture">
+    <h2>现场补采</h2>
+    <div class="table-wrap" role="region" aria-label="现场补采清单" tabindex="0">
+      <table class="wide">
+        <thead><tr><th scope="col">数据</th><th scope="col">现场记录</th><th scope="col">数据用途</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">地图和定位</th><td>探索时录地图栅格、位姿、<code>/tf</code>、<code>/tf_static</code> 和地图保存事件。归档 RTAB‑Map 数据库、占据栅格、原点、地图 ID、版本和代次。复巡登记实际起点、轨迹、定位状态和失效时段。</td><td>让跨次观测落在同一地图上，并标识发生重定位的区间。<code>map</code> 位姿与 <code>odom</code> 里程计轨迹分别登记。<a href="https://github.com/ros-infrastructure/rep/blob/master/rep-0105.rst">ROS REP‑105</a></td></tr>
+          <tr><th scope="row">每次到点观测</th><td>保存计划巡检点、实际到点位姿、导航状态、停稳时间及观测起止。每点按计划朝向停留 5–10 秒，检测 RGB、自带雷达和 MID‑360 的有效帧数。超时、跳过和观测不足也写入过程事件。</td><td>从整包定位某一点的证据。目标和实际到点位姿可用于核对两次观测是否可比。</td></tr>
+          <tr><th scope="row">标定和时间</th><td>录一段专用标定会话，归档相机内参与畸变、相机和两套雷达相对机身的外参、设备原始时间、Jetson 收包时间和同步误差测量。设备调整时登记新的 <code>calib_id</code>。</td><td>支持两套点云与 RGB 对齐，复现时能够回答各帧使用的标定和时间来源。融合产物引用有效的外参与同步记录。</td></tr>
+          <tr><th scope="row">场景状态与事件</th><td>现场给可复查对象分配稳定 ID，记录区域、状态、变化前后、变化发生的已知时间范围及对应点位。保留同类易混对象、遮挡和无变化的对照观测。</td><td>用于存在性、属性、时空回忆和跨次变化问题。标注分别表达存在、确认缺失、遮挡和未观测。</td></tr>
+          <tr><th scope="row">按任务扩展</th><td>做像素级深度或 RGB-D 评测时，补标定过的对齐 RGB-D。做绝对定位或三维测量精度评测时，补独立量测的参考点和测量误差。</td><td>为有量化精度要求的任务提供独立的参考数据。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="pilot">
+    <h2>试采安排</h2>
+    <p>先选 <strong>1 张地图、6–8 个巡检点</strong>。单独录探索建图并验证地图可重载。复巡使用同一地图版本、点位 ID 和预定朝向，做下面四轮。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">轮次</th><th scope="col">采集条件</th><th scope="col">对照关系</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">第 1 轮</th><td>记录基准对象位置、属性和现场状态。</td><td>建立每个点位的可见对象清单。</td></tr>
+          <tr><th scope="row">第 2 轮</th><td>保持场景状态复巡，记录时间与照明。</td><td>为同一地点提供无变化对照。</td></tr>
+          <tr><th scope="row">第 3 轮</th><td>受控修改少量可核验的状态，例如移动一个有稳定 ID 的物体。</td><td>采齐变化前后照片、点云和实际观测位姿。</td></tr>
+          <tr><th scope="row">第 4 轮</th><td>恢复同一对象的基准状态，或按预先登记的条件跨日复验。</td><td>核查变化的延续或恢复，标注对应的观测时间顺序。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>优先选择能从相近视角复核的点位。单独测试照明或新视角时建立独立对照轮次。四轮都完成时会得到 24–32 次到点观测，具体有效数量随数据验收确定。</p>
+  </section>
+
+  <section id="backfill">
+    <h2>旧数据回补</h2>
+    <ol>
+      <li><strong>扫描原包。</strong> 按会话统计实际话题、数据类型、计数、最大时间间隔和通道缺失原因。已留 MID‑360 原始包的，解包为独立 PCD，登记帧时间、传感器坐标系、包数和点数。</li>
+      <li><strong>恢复有来源的位姿与点位窗口。</strong> 按实际存在的定位话题和 TF 重建地图轨迹，保留来源和有效性。用导航日志或现场记录补观测窗口，仍无法核定的字段设为空并登记原因。</li>
+      <li><strong>精校对象和变化。</strong> 现有 <code>objects.yaml</code> 可用于提供 Scene 检测候选。把可核验的候选关联到证据帧和实际观测状态，补人工复核结果。变化标注记前后两次观测的引用。首次和末次观测时间根据证据填写。<a href="../scripts/snapshot_ground_truth.py#L171">当前 Scene 快照字段</a></li>
+      <li><strong>补评测数据。</strong> 每道问答记录可接受答案、题型、证据帧或视频区间和可用观测的截止时间。同一组基准、变化和复验会话整体划入一个数据分组。评测跨场景泛化时按场景分组。<a href="方案/3-改进数据集方案.md">原数据集的问答与混淆样本设计</a></li>
+    </ol>
+    <p>缺少可辨认画面、独立时钟记录、有效外参或已知场景状态的旧会话，按缺项安排定点补采。保留各来源的原始计数和标注可信度。</p>
+  </section>
+
+  <section id="schema">
+    <h2>格式与索引</h2>
+    <p>原始 rosbag2、UDP 负载和采集元信息随会话归档。导出层保存图像、双路 PCD、位姿和访问索引。标注层只引用稳定 ID 和时间窗口。问答可以引用多次到点观测的证据。</p>
+    <div class="table-wrap" role="region" aria-label="数据格式" tabindex="0">
+      <table class="wide">
+        <thead><tr><th scope="col">文件或表</th><th scope="col">主键与必要字段</th><th scope="col">用途</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>meta.yaml</code> 与地图清单</th><td><code>schema_version</code>、<code>scene_id</code>、全局唯一 <code>session_id</code>、会话类型、<code>map_ref</code>、<code>route_id</code>、<code>calib_id</code>、录制状态。地图引用含地图 ID、版本、代次和校验值。</td><td>定位原包、校验地图引用，记录触发版本和各通道质量。</td></tr>
+          <tr><th scope="row"><code>frames</code>、<code>poses</code></th><td>帧键使用 <code>(session_id, stream_id, frame_index)</code>。存源时间及其时钟域、收包时间、有效同步时间、坐标系、相对路径、点数和有效性。位姿以 <code>pose_id</code> 引用，并记录来源、参考坐标系和定位状态。</td><td>让每路点云在自身坐标系中可独立读取，校时与标定通过后关联位姿。</td></tr>
+          <tr><th scope="row"><code>visits</code></th><td><code>visit_id</code>、<code>session_id</code>、<code>waypoint_id</code>、目标和实际位姿、导航结果、观测半开区间 <code>[start_ns, end_ns)</code>、RGB 和两路点云的有效帧数。</td><td>用窗口从同一会话中查询各通道证据，保留每次到点尝试。</td></tr>
+          <tr><th scope="row"><code>observations.jsonl</code>、<code>events.jsonl</code>、<code>qa.jsonl</code></th><td>各有稳定 ID。对象状态挂到对象及观测，变化事件引用前后观测，题目引用证据与答案。另保存数据划分文件及标注版本。</td><td>支持复核、重做标注和独立评测，保持传感器数据与人工真值各自可追踪。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原有会话目录可继续用 <code>images/</code>、<code>lidar/</code>，外接点云新增 <code>lidar_mid360/</code>。试采阶段用 CSV 校验表字段，批量帧和位姿索引建议使用 Parquet。纳秒字段保留整数精度，未知值用 <code>null</code>，有效性和来源另设字段。<a href="https://parquet.apache.org/docs/file-format/types/">Parquet 数据类型</a></p>
+    <h3>一个变化样本的追溯示例</h3>
+    <pre><code>event: object_moved
+object_id: crate_01
+map_ref: lab_f1/r001
+before_visit: patrol_a1/p03
+after_visit: patrol_b1/p03
+before_evidence: observations/obs_014
+after_evidence: observations/obs_067
+annotation_status: verified</code></pre>
+    <p>两次观测各自链接原包、实际位姿和三路传感器样本。查询时间限定可访问的历史观测。</p>
+  </section>
+
+  <section id="acceptance">
+    <h2>首批验收</h2>
+    <ul>
+      <li>探索地图可以重载定位。所有纳入对比的巡检会话引用可核查的地图版本。</li>
+      <li>每个有效到点窗口包含前视 RGB 和两路可解码点云，并能回溯时间、坐标系和标定。</li>
+      <li>任抽一条变化事件，能打开变化前后的原始证据并复核实际到点位姿与现场记录。</li>
+      <li>每项评测标注带证据引用和复核状态。数据划分保留完整的复巡对照组。</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

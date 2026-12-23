@@ -1,0 +1,38 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GO2 初始化建图录制 · 当前问题与复测结果</title><style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f3;color:#193642;font:16px/1.72 system-ui,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere}main{max-width:950px;margin:20px auto;background:white;padding:clamp(18px,4vw,46px);border-top:6px solid #08786d}h1,h2,h3{line-height:1.4}h1{font-size:clamp(26px,4vw,34px);margin:9px 0}h2{font-size:22px;margin:27px 0 10px}h3{font-size:17px;margin:0 0 6px}p{margin:8px 0}small,.note{display:block;font-size:14px;color:#496772}section{background:#eff8f5;border-radius:8px;padding:15px 18px;margin:12px 0}section.warn{background:#fff4e9;color:#743816}strong{color:#046b61}article{border-bottom:1px solid #d4e2e3;padding:12px 0}code{font-size:.9em;color:#164e66}details{border:1px solid #d4e2e3;margin:8px 0;border-radius:6px}summary{padding:11px 14px;font-weight:600;cursor:pointer}pre{margin:0;padding:14px;background:#112f3e;color:white;white-space:pre-wrap;font-size:13px;line-height:1.6}
+</style></head><body><main>
+<small>GO2　 /　 2026.12.17　 /　 提交 de34ef3　 /　 隔离复测</small>
+<h1>初始化建图录制仍有未解决的问题</h1>
+<p>历史 10 轮已进入 Nav2 的实机探索共 17 段，确认到达前沿 0 次。现版可以在模拟场景中完成建图并导出。未找到现版从实机启动、行走、到达前沿到正常导出的完整记录。</p>
+<h2>本次实测到哪一步</h2>
+<section><h3>通过　110 项测试和一轮窄门仿真</h3>独立 Nav2 窄门场景完成四段环扫，随后到达两个前沿。任务以 no_frontiers 结束。这次只检验导航逻辑。</section>
+<section class="warn"><h3>失败　默认参数的录制仿真</h3>单房间录制脚本成功启动 SLAM 和录包。模拟底盘在第 9 条指令 0.1348 m/s 处触发断言。回放同一组指令可复现。当前默认跟踪上限为 0.25 m/s，测试替身仍写着 0.12 m/s。断言没有消息，程序只保存 str(exc)，导致失败原因为空。此断言仅存在于模拟底盘，不能解释实机停步。</section>
+<section><h3>通过　同一录制仿真请求 0.12 m/s</h3>在同样的单房间环境中仅调整仿真请求速度。静止期模拟停发点云 1.25 秒后恢复，模拟底盘净位移约 1.81 米，到达 1 个前沿，导出状态 RECORDED。数据集校验保持暂停。这是对照实验，未修改实机速度设置。</section>
+<h2>历史问题还有哪些会影响实机</h2>
+<article><h3>1　前摄断流仍会结束整轮</h3>JPEG 传输减少了图像负载。模拟前摄最后一帧距今 1.1 秒，当前跟踪程序仍抛出“前摄画面已中断”。异常会跳过普通目标失败后的换点逻辑。上次实机的前摄读取错误是否彻底消失尚未验证。<small>scripts/go2/control/camera.py 119–121　·　control/tracking.py 218–222　·　explore/worker.py 222–224</small></article>
+<article><h3>2　低速未起步和里程计异常仍缺实机解释</h3>低速参数已调整。累计指令期望前进 0.10 米却不足 0.01 米时，程序会判该段受阻。注入里程计线速 0.31 m/s 时，跟踪层抛异常。历史上两次速度异常缺少当时的原始数值，无法区分线速、转速或反馈噪声。<small>scripts/go2/control/tracking.py 207–227　·　explore/nav2.py 331–338</small></article>
+<article><h3>3　机身回波、缺测与真实障碍仍需分开确认</h3>建图已过滤机身和缺少跨帧支持的端点。0.10 米是投影最小距离，前方运动检查仍用 0.72 米。输入历史相同的 0.635 米有效前方读数，本段返回 blocked。方向缺测可先停等最多 2 秒。机身扫过占据格与缺少观测仍共用一条错误，缺少触发格及原始射线，无法认定全是自回波误判。<small>scripts/go2/control/guard.py 25、205–214　·　control/tracking.py 167–188　·　explore/slam.py 470–485、588–598</small></article>
+<article><h3>4　点云、规划与启动恢复已有改进</h3>注入点云时间戳落后里程计 260 毫秒，在模拟停车与取消成功的条件下返回 relocalized，可重新选点。持续缺测或无法确认停车仍会中止。NavFn 求路失败已有 Smac 2D 备用规划器，跟踪准备增加等待静止。原场地、机载传感器与实际步态下的效果仍待复测。<small>scripts/go2/explore/nav2.py 183–193、388–401　·　explore/navigate.xml 5–13　·　control/tracking.py 43–59</small></article>
+<article><h3>5　启动模式与成功判定仍要分开</h3>此前一次已要求移动却漏传移动参数，是执行错误。只观察能录制局部地图。开场环扫仍需显式启用。单纯旋转或生成文件均不足以完成移动探索。上次 16:22 的启动止于预检，不能作为现版移动结果。<small>scripts/go2/explore/worker.py 213–224　·　explore/mission.py 83–97、136–145　·　scripts/record_go2.py 323–345</small></article>
+<h2>定位新发现的两个程序问题</h2>
+<p>模拟底盘断言在 <code>tests/go2_simulated_move.py:46</code>。实际 SDK 跟踪上限在 <code>sdk/go2/go2_sport_worker.cpp:181–183</code>。空白错误来自 <code>scripts/go2/explore/worker.py:222–224、280–281</code>。测试替身需要与跟踪接口的约定一致。异常消息为空时应至少保留异常类型、阶段和堆栈。</p>
+<h2>复测记录</h2>
+<p class="note">Docker 断网，ROS 2 Humble，仅回环网络。单房间使用仓库模拟底盘和合成传感器，调用 bin/go2_init_map.sh、slam_toolbox、Nav2、rosbag2 及导出程序。测试入口跳过独立校验步骤。四组故障注入使用真实 Python 跟踪逻辑和内存模拟的导航、底盘回执。未连接机器人。未改运行代码。</p><details><summary>默认仿真中断与第 9 条指令回放</summary><pre>GO2_EXPLORE {&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797500332537974735, &quot;run_id&quot;: &quot;b0f2905c6fe84a1f9644eacae70c2200&quot;, &quot;map_id&quot;: &quot;go2_20261217_093843_28bce1&quot;, &quot;status&quot;: &quot;FAIL&quot;, &quot;reason&quot;: &quot;&quot;}
+packet 9 ramped [0.13482290640240535, -0.006838788512539683] worker None
+Traceback (most recent call last):
+  File &quot;/work/trigger.py&quot;, line 14, in &lt;module&gt;
+    sim.send(*cmd[&#x27;ramped&#x27;])
+  File &quot;/work/go2_simulated_move.py&quot;, line 46, in send
+    assert 0 &lt;= v &lt;= .12 and abs(w) &lt;= .25
+AssertionError
+exception string &#x27;&#x27;</pre></details><details><summary>同一房间在 0.12 m/s 下的录制和导出结果</summary><pre>GO2_SLAM_WAIT SLAM 数据缺失或超时：同步点云和里程计
+GO2_SLAM_RESUMED 1
+GO2_EXPLORE {&quot;event&quot;: &quot;navigation_leg&quot;, &quot;timestamp_ns&quot;: 1797500373145391600, &quot;run_id&quot;: &quot;1e527a615df8408094d2116406f0fa60&quot;, &quot;map_id&quot;: &quot;go2_20261217_093908_6f19f9&quot;, &quot;step&quot;: 1, &quot;attempt&quot;: 1, &quot;goal&quot;: [1.9207670446093157, 0.01610617847767115, 0.008385088159211743], &quot;pose&quot;: [1.8111728707350794, 0.006905495301473319, 0.07372148004120585], &quot;start_ns&quot;: 1797500357039422985, &quot;stop_ns&quot;: 1797500372913714634, &quot;stopped&quot;: true, &quot;sdk_stop_ack&quot;: true, &quot;sdk_exit&quot;: 0, &quot;fixture&quot;: &quot;synthetic-room&quot;, &quot;commands&quot;: 306, &quot;move_seen&quot;: true, &quot;delta_xy_m_yaw_rad&quot;: [1.8111637352360792, 0.007940863627030961, 0.07278148004120588], &quot;outcome&quot;: &quot;reached&quot;, &quot;detail&quot;: &quot;&quot;}
+GO2_EXPLORE {&quot;event&quot;: &quot;exploration_finished&quot;, &quot;timestamp_ns&quot;: 1797500375913514576, &quot;run_id&quot;: &quot;1e527a615df8408094d2116406f0fa60&quot;, &quot;map_id&quot;: &quot;go2_20261217_093908_6f19f9&quot;, &quot;status&quot;: &quot;PASS&quot;, &quot;reason&quot;: &quot;no_frontiers&quot;, &quot;steps&quot;: 1, &quot;attempts&quot;: 1, &quot;goals_reached&quot;: 1, &quot;area_m2&quot;: 29.452500877752907, &quot;frontiers&quot;: 0}
+GO2_RESULT {&quot;status&quot;: &quot;RECORDED&quot;, &quot;reason&quot;: &quot;no_frontiers&quot;, &quot;map_id&quot;: &quot;go2_20261217_093908_6f19f9&quot;, &quot;session_id&quot;: &quot;1e527a615df8408094d2116406f0fa60&quot;, &quot;steps&quot;: null, &quot;commanded_legs&quot;: 1, &quot;frontiers&quot;: 0, &quot;dataset&quot;: &quot;/work/datasets/go2_20261217_093908_6f19f9/session_001&quot;, &quot;raw&quot;: &quot;/work/raw/session_001&quot;, &quot;map&quot;: &quot;/work/datasets/go2_20261217_093908_6f19f9/session_001/map/occupancy.yaml&quot;, &quot;dataset_validation&quot;: &quot;deferred&quot;, &quot;validation&quot;: null, &quot;navigation&quot;: &quot;nav2&quot;, &quot;strategy&quot;: &quot;frontier_greedy&quot;, &quot;attempts&quot;: 1, &quot;goals_reached&quot;: 1}</pre></details><details><summary>四种异常输入的隔离测试结果</summary><pre>camera RuntimeError 前摄画面已中断 send_count 0 cancel True
+cloud relocalized 点云采集时间落后于里程计 260.0 ms send_count 0 cancel True
+speed RuntimeError 跟踪期间里程计速度异常 send_count 0 cancel True
+near blocked forward 近场回波 0.635 m，停止 send_count 0 cancel True</pre></details><details><summary>110 项测试与独立窄门仿真</summary><pre>Ran 110 tests in 15.268s
+
+OK
+exploration_finished {&#x27;status&#x27;: &#x27;PASS&#x27;, &#x27;reason&#x27;: &#x27;no_frontiers&#x27;, &#x27;steps&#x27;: 6, &#x27;attempts&#x27;: 6, &#x27;goals_reached&#x27;: 2, &#x27;area_m2&#x27;: 21.780000000000005, &#x27;frontiers&#x27;: 0}</pre></details></main></body></html>

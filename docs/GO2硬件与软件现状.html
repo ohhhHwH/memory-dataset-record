@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unitree GO2 硬件与软件现状</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172831;
+      --muted: #4b626d;
+      --accent: #125a52;
+      --line: #d6e1e5;
+      --paper: #fff;
+      --background: #f1f5f5;
+      --quiet: #e9f3f1;
+      --warning: #78511c;
+      --warning-background: #fff5e4;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--background);
+      font: 16px/1.72 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 1100px; margin: auto; padding: 44px 28px 56px; }
+    header { margin-bottom: 25px; }
+    h1, h2, h3 { line-height: 1.3; }
+    h1 { margin: 0 0 8px; font-size: clamp(29px, 5vw, 46px); }
+    h2 { margin: 0 0 14px; font-size: 25px; }
+    h3 { margin: 22px 0 8px; font-size: 18px; }
+    p { margin: 0 0 12px; }
+    p:last-child { margin-bottom: 0; }
+    .meta, .evidence { color: var(--muted); font-size: .91rem; }
+    .summary {
+      margin: 18px 0 0;
+      padding: 14px 17px;
+      border-left: 4px solid var(--accent);
+      border-radius: 0 10px 10px 0;
+      background: var(--quiet);
+    }
+    nav { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 20px; }
+    a { color: var(--accent); text-underline-offset: .16em; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    section {
+      margin: 0 0 18px;
+      padding: 23px 24px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--paper);
+    }
+    code {
+      padding: .06em .27em;
+      border-radius: 4px;
+      background: #edf3f4;
+      color: #1d4847;
+      font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+      font-size: .9em;
+      overflow-wrap: anywhere;
+    }
+    ul, ol { margin: 8px 0 12px; padding-left: 1.32em; }
+    li { margin-bottom: 5px; }
+    li:last-child { margin-bottom: 0; }
+    .table-wrap { overflow-x: auto; margin: 0 0 13px; }
+    .table-wrap:last-child { margin-bottom: 0; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    thead th { background: var(--quiet); }
+    tbody th { width: 21%; min-width: 8em; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    .status {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 5px;
+      background: var(--quiet);
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .pending { background: var(--warning-background); color: var(--warning); }
+    @media (max-width: 620px) {
+      main { padding: 25px 13px 38px; }
+      section { padding: 17px 14px; }
+      th, td { padding: 8px; }
+      .inventory { min-width: 620px; }
+    }
+    @media print {
+      body { background: #fff; font-size: 11pt; }
+      main { max-width: none; padding: 0; }
+      nav { display: none; }
+      h2, h3 { break-after: avoid; }
+      section { padding: 12px 0; border: 0; }
+      .table-wrap { overflow: visible; }
+      .inventory { min-width: 0; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Unitree GO2 硬件与软件现状</h1>
+    <p class="meta"><time datetime="2026-12-14T10:25:00+08:00">2026 年 12 月 14 日 10:11–10:25（北京时间）</time> · Wi‑Fi SSH <code>unitree@10.29.135.0</code> · 主机 <code>unitree-jetson-payload</code></p>
+    <p class="summary"><strong>两套雷达均实测有数据，GO2 自带前视相机可取图。</strong> 板载 Jetson 已部署 RTAB‑Map，磁盘有两份历史地图。检查时 Console 和时钟校正服务在线，建图和导航未运行。</p>
+  </header>
+
+  <nav aria-label="文档目录">
+    <a href="#hardware">硬件与数据出口</a>
+    <a href="#environment">板载环境</a>
+    <a href="#code">代码与部署</a>
+    <a href="#mapping">建图与定位</a>
+    <a href="#recording">与巡检录制的关系</a>
+    <a href="#evidence">核查记录</a>
+  </nav>
+
+  <section id="hardware">
+    <h2>硬件与数据出口</h2>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="传感器核查表">
+      <table class="inventory">
+        <thead><tr><th scope="col">设备</th><th scope="col">实测状态</th><th scope="col">当前数据路径</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">GO2 自带 UniLiDAR</th>
+            <td><span class="status">点云和 IMU 在线</span><br>约 5 秒收到 78 帧原始点云（15.5 Hz）和 1,252 条 IMU（250 Hz）。设备状态消息的 <code>error_state</code> 为 <code>0</code>。L1 / L2 的具体型号待铭牌确认。</td>
+            <td>GO2 主控 <code>192.168.123.161</code> 通过 DDS 发布 <code>/utlidar/cloud</code>（<code>PointCloud2</code>）和 <code>/utlidar/imu</code>。同时收到机体坐标系点云 <code>/utlidar/cloud_base</code> 和 <code>/utlidar/robot_odom</code>。</td>
+          </tr>
+          <tr>
+            <th scope="row">外接 Livox MID‑360</th>
+            <td><span class="status">点云和 IMU 在线</span><br>设备发现返回型号 <code>MID-360</code>、设备类型 <code>9</code>，序列号尾号 <code>2247</code>。固件 <code>13.18.2.40</code>，工作状态为采样中。</td>
+            <td><code>192.168.123.147</code> 向 Jetson <code>192.168.123.18</code> 发送原始 UDP。3 秒内在 <code>56301</code> 收到 6,241 个点云包，在 <code>56401</code> 收到 599 个 IMU 包。检查时 <code>/livox/lidar</code> 和 <code>/livox/imu</code> 的 ROS 发布者均为 0。</td>
+          </tr>
+          <tr>
+            <th scope="row">GO2 自带前视相机</th>
+            <td><span class="status">现场取帧成功</span><br>10:17:23 通过 Unitree SDK 读到一帧 <strong>1920 × 1080</strong> 的三通道 JPEG，可解码为彩色图像。</td>
+            <td><code>VideoClient.GetImageSample</code> → <code>go2_camera_daemon</code> → Unix socket。<code>go2_camera_bridge</code> 启动后可提供 <code>/camera/color/image_raw</code>。现场取帧走原生 SDK，检查时该 ROS 话题的发布者为 0。</td>
+          </tr>
+          <tr>
+            <th scope="row">RealSense D435i</th>
+            <td><span class="status pending">现场未检出</span><br>现有代码含 D435i 适配，Jetson 已装 RealSense ROS 驱动。</td>
+            <td>USB 枚举未出现 RealSense，<code>/dev/video*</code> 未出现，采样窗口未发现 <code>/go2/d435i/</code> 的 RGB-D 发布。接线、供电及现场安装状态待实物核对。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="evidence">MID‑360 的设备型号来自只读发现回包，点云和 IMU 来自该设备的独立 UDP 流。表中的 UDP 包数按数据包计数，UniLiDAR 频率按 ROS 消息计算。 <a href="https://github.com/Livox-SDK/livox_wiki_en/blob/master/source/tutorials/new_product/mid360/livox_eth_protocol_mid360.md">Livox MID‑360 通信协议</a> · <a href="https://github.com/Livox-SDK/Livox-SDK2/blob/master/include/livox_lidar_def.h">Livox SDK2 设备类型定义</a></p>
+  </section>
+
+  <section id="environment">
+    <h2>板载环境</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">项目</th><th scope="col">现场配置</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">计算与存储</th><td>设备树标识 <strong>NVIDIA Jetson Orin NX</strong> Engineering Reference Developer Kit。Linux 可见内存约 15 GiB，NVMe 容量约 477 GiB，根分区约 418 GiB 可用。</td></tr>
+          <tr><th scope="row">网络</th><td>Wi‑Fi 使用 AICSemi AIC8800DC USB 网卡，SSH 接口地址 <code>10.29.135.0/16</code>。机器人侧以太网 <code>enP8p1s0</code> 为 <code>192.168.123.18/24</code>，承载 GO2 主控 DDS 和 MID‑360 UDP。</td></tr>
+          <tr><th scope="row">系统与工具</th><td>Ubuntu 22.04.5 LTS（aarch64），内核 <code>5.15.148-tegra</code>，Jetson Linux <code>R36.4.4</code>。Python 3.10.12、GCC 11.4、CMake 3.22.1、colcon、OpenCV 4.5.4。板载系统时钟为 UTC，NTP 显示已同步。</td></tr>
+          <tr><th scope="row">ROS 2</th><td>Humble 安装于 <code>/opt/ros/humble</code>，部署另有 <code>.runtime/unitree_ros2/install/</code> 消息工作区。现场用 <code>rmw_cyclonedds_cpp</code>、<code>ROS_DOMAIN_ID=0</code>、绑定 <code>enP8p1s0</code> 取得数据。已装 rosbag2、RTAB‑Map 0.23.13、Nav2 1.1.20、SLAM Toolbox 2.6.10 和 <code>realsense2_camera</code> 4.58.4。</td></tr>
+          <tr><th scope="row">当前在线服务</th><td>用户服务 <code>robonix-console.service</code> 在线，Jetson 本机 <code>127.0.0.1:4880</code> 返回 HTTP 200。系统服务 <code>robonix-go2-time-alignment.service</code> 在线，状态为 <code>ready</code>，发布 <code>/robonix/time_corrected/raw/utlidar/*</code>。该服务状态文件内部以 <code>mid360_*</code> 命名这些流，读到的原始 DDS 发布源是 GO2 主控 <code>192.168.123.161</code>。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="code">
+    <h2>代码与部署</h2>
+    <p>现场部署位于 <code>~/.local/share/robonix-console/deployments/default/</code>，下文的部署路径均相对该目录。目录内有 <code>build.sh</code>、<code>start.sh</code>、<code>stop.sh</code>、<code>robonix_manifest.yaml</code> 和 Console 使用的 <code>robonix_manifest.console.yaml</code>。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">代码位置</th><th scope="col">职责与现有产物</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>packages/go2_sensors/</code></th><td>GO2 原生相机与雷达适配。已构建 <code>go2_camera_daemon</code>、<code>go2_camera_bridge</code> 和 <code>go2_sensor_relay</code>。Console 配置将经时钟校正的原生点云和 IMU 转到 <code>/scanner/cloud</code> 和 <code>/scanner/imu</code>。现有原生相机标定模板以 <code>K[0]=0</code> 表示未标定。</td></tr>
+          <tr><th scope="row"><code>packages/go2_chassis/</code>、<code>go2_description/</code></th><td>底盘状态、标准里程计与 IMU 接口，以及机体和传感器坐标系的 URDF。Console 配置从 <code>/robonix/time_corrected/raw/utlidar/robot_odom</code> 获取校正后的外部里程计，再由底盘适配发布 <code>/odom</code>。</td></tr>
+          <tr><th scope="row"><code>packages/go2_d435i/</code>、<code>go2_dashboard/</code></th><td>可选 RGB-D 适配与相机、点云、地图的查看界面。部署还包含状态中继、轨迹评估和语义导航组件。</td></tr>
+          <tr><th scope="row"><code>third_party/service-map-rbnx/</code></th><td>建图服务。<code>launch/rtabmap_2d.launch.py</code> 是 RTAB‑Map 启动文件，<code>src/mapping_rbnx/</code> 含地图保存和加载、建图与定位模式切换、地图 Web UI。目录中也有 FAST‑LIO2 源码。</td></tr>
+          <tr><th scope="row"><code>third_party/service-navigation-rbnx/</code>、<code>packages/semantic_navigation/</code></th><td>导航服务及语义导航适配，部署清单含 Nav2 和导航接口配置。</td></tr>
+          <tr><th scope="row">Robonix 核心</th><td><code>~/.local/share/robonix-console/robonix/</code> 的 Git HEAD 为 <code>f1375ff3</code>（<code>1.1.0-beta.1</code> 发布提交），已有 <code>target/release/rbnx</code>。源码包含 Scene、Memory 和 Speech 等组件，Console 有独立 Python 环境 <code>~/.local/share/robonix-console/python/</code>。</td></tr>
+          <tr><th scope="row">前视录制和审阅副本</th><td><code>~/.local/share/robonix-console/record-go2-front.py</code> 可将 SDK 图像录成 MJPEG AVI。<code>~/Videos/go2/20261101T030050Z/</code> 留有一份 1920 × 1080、10 fps、6,718 帧的历史录制。<code>~/robot-unitree-go2-console-review/</code> 留有适配代码和技术报告的审阅副本。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="mapping">
+    <h2>建图与定位</h2>
+    <p>Console 使用 Jetson 原生建图插件 <code>package_manifest.jetson-native.yaml</code>，算法为 <code>rtabmap</code>，输入为 <code>[lidar, imu, odom]</code>，由 <code>go2_sensors</code> 和 <code>go2_chassis</code> 提供。配置中的地图编号为 <code>test2</code>，模式为 <code>localization</code>，用于加载已有地图进行定位。建图模式可由同一服务生成并保存新地图。</p>
+    <p>检查时 ROS 图的 <code>/map</code>、<code>/odom</code>、<code>/scanner/cloud</code> 均为 0 个发布者，进程列表未见 RTAB‑Map、Nav2 或地图服务器。地图 Web UI 的 <code>8091</code> 和 Dashboard 的 <code>8092</code> 当时未监听。GO2 主控能发现 <code>/utlidar/grid_map</code> 等原生话题，该话题在约 5 秒采样中收包为 0。</p>
+    <h3>已保存的地图</h3>
+    <p>部署目录的 <code>console-data/maps/</code> 下，每份地图包含 <code>rtabmap.db</code>、<code>occupancy.png</code>、<code>occupancy.pgm</code>、<code>occupancy.yaml</code> 和 <code>meta.yaml</code>。另有 <code>test2</code> 的人工初始位姿记录。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">地图 ID</th><th scope="col">保存时间（北京时间）</th><th scope="col">占据栅格</th><th scope="col">RTAB‑Map 数据库</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>test1</code></th><td>2026-10-25 22:51:49</td><td>366 × 543，0.05 m/像素</td><td>49.0 MiB</td></tr>
+          <tr><th scope="row"><code>test2</code></th><td>2026-10-26 10:26:55</td><td>343 × 393，0.05 m/像素</td><td>23.1 MiB</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="recording">
+    <h2>与巡检录制的关系</h2>
+    <p>本地 <code>robonix-unitree</code> 仓库的 <code>bin/record_session.sh</code> 录制 rosbag2，<code>scripts/assemble_dataset.py</code> 从原包提取图像、深度、点云、轨迹和记忆节点，输出到 <code>datasets/&lt;map_id&gt;/session_XXX/</code>。</p>
+    <ul>
+      <li>录制脚本的默认 RMW 是 <code>rmw_zenoh_cpp</code>。这台 GO2 的现场数据使用 CycloneDDS、Domain 0。原生点云可在 <code>/utlidar/cloud</code> 读取，脚本所需的 <code>/scanner/cloud</code> 和 <code>/odom</code> 来自适配层。</li>
+      <li>自带前视相机提供 RGB JPEG。脚本还订阅 <code>/camera/depth/image_raw</code>，当前现场没有该话题发布者。MID‑360 已有原始 UDP 数据，ROS 录包需要该设备的点云及 IMU 驱动发布。</li>
+      <li>录制模板仍填写 Orbbec Gemini 330，数据集清单的 <code>platform</code> 仍写 Deep Robotics Lite3。前视 AVI 是单路视频，现场历史文件位于 <code>~/Videos/go2/</code>。</li>
+    </ul>
+  </section>
+
+  <section id="evidence">
+    <h2>核查记录</h2>
+    <ul>
+      <li>通过 SSH 读取设备树、USB、网卡、系统包、服务与部署文件。使用短时 ROS 订阅读取消息，通过 Unitree SDK 取样一帧前视图像。</li>
+      <li>向机器人以太网发送 Livox 官方设备类型查询，直接读取发现回包及工作状态。随后短时接收 MID‑360 发给 Jetson 的两个数据端口，统计来自 <code>192.168.123.147</code> 的包数。 <a href="https://github.com/Livox-SDK/livox_wiki_en/blob/master/source/tutorials/new_product/mid360/livox_eth_protocol_mid360.md">Livox 查询与端口定义</a></li>
+      <li>建图结论依据部署清单、<code>console-data/maps/</code> 的地图文件、ROS 图和当前本机进程。GO2 自带雷达的厂商判定还参照板载 <code>docs/reports/2026-07-23/go2-mapping-geometry-diagnosis-20260723T2117CST.md</code> 中的原生点云比对。</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

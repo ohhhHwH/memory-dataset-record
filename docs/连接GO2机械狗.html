@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>连接 GO2 机械狗</title>
+<style>
+  :root {
+    --bg: #f7f7f5;
+    --panel: #ffffff;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --code-bg: #f3f4f6;
+    --code-text: #111827;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --warn-bg: #fffbeb;
+    --danger: #dc2626;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1115;
+      --panel: #161a20;
+      --text: #e5e7eb;
+      --muted: #9aa2ad;
+      --border: #2a3038;
+      --accent: #60a5fa;
+      --accent-soft: #12233a;
+      --code-bg: #1c2128;
+      --code-text: #e5e7eb;
+      --ok: #4ade80;
+      --warn: #fbbf24;
+      --warn-bg: #2a2110;
+      --danger: #f87171;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1115;
+    --panel: #161a20;
+    --text: #e5e7eb;
+    --muted: #9aa2ad;
+    --border: #2a3038;
+    --accent: #60a5fa;
+    --accent-soft: #12233a;
+    --code-bg: #1c2128;
+    --code-text: #e5e7eb;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --warn-bg: #2a2110;
+    --danger: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    line-height: 1.7;
+    font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+
+  header.hero {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 28px 28px 22px;
+    margin-bottom: 22px;
+  }
+  header.hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.3; }
+  header.hero .sub { color: var(--muted); font-size: 14px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .chip {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+  }
+  .chip.acc { border-color: var(--accent); color: var(--accent); }
+
+  .toc {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 22px; margin-bottom: 22px;
+  }
+  .toc h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .toc ol { margin: 0; padding-left: 20px; }
+  .toc li { margin: 4px 0; }
+  .toc a { color: var(--accent); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+
+  section.card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 24px 28px; margin-bottom: 18px;
+  }
+  h2 { font-size: 20px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 20px 0 8px; }
+  h4 { font-size: 14px; margin: 16px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 24px; }
+  li { margin: 4px 0; }
+  strong { font-weight: 600; }
+  a { color: var(--accent); }
+  code {
+    font-family: var(--mono); font-size: 13px;
+    background: var(--code-bg); color: var(--code-text);
+    padding: 1px 6px; border-radius: 5px;
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; font-size: 13px; }
+
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+  th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); font-weight: 600; }
+  td code { font-size: 12px; }
+
+  .callout { border-radius: 10px; padding: 12px 16px; margin: 12px 0; font-size: 14px; border: 1px solid; }
+  .callout.warn { background: var(--warn-bg); border-color: var(--warn); }
+  .callout.warn b { color: var(--warn); }
+  .callout.info { background: var(--accent-soft); border-color: var(--accent); }
+  .callout.info b { color: var(--accent); }
+
+  .tag { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 4px; margin-left: 6px; vertical-align: middle; }
+  .tag.ok { background: rgba(22,163,74,.12); color: var(--ok); }
+  .tag.todo { background: rgba(217,119,6,.14); color: var(--warn); }
+
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 20px; }
+  @media (max-width: 640px) {
+    .wrap { padding: 16px 16px 60px; }
+    section.card, header.hero { padding: 18px 16px; }
+    h1 { font-size: 22px; }
+  }
+  @media print {
+    body { background: #fff; color: #000; }
+    section.card, header.hero, .toc { border-color: #ccc; box-shadow: none; }
+    .toc { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>连接 GO2 机械狗</h1>
+  <div class="sub">Unitree GO2 机械狗的网络接入、SSH 登录与 ROS2 环境配置指南 · 服务于 ScribeMem-Bench 巡检数据采集工作流</div>
+  <div class="meta-row">
+    <span class="chip">平台：Unitree GO2（Jetson 板载）</span>
+    <span class="chip">Robonix 1.1.0-beta.1</span>
+    <span class="chip">ROS2 Humble</span>
+    <span class="chip acc">运维参考</span>
+  </div>
+</header>
+
+<nav class="toc">
+  <h2>目录</h2>
+  <ol>
+    <li><a href="#s1">连接总览</a></li>
+    <li><a href="#s2">网络接入（以太网 / WiFi）</a></li>
+    <li><a href="#s3">SSH 登录</a></li>
+    <li><a href="#s4">ROS2 环境配置（本机 + 机器人）</a></li>
+    <li><a href="#s5">连接验证清单</a></li>
+    <li><a href="#s6">Robonix 服务端口对照</a></li>
+    <li><a href="#s7">启动 / 停止</a></li>
+    <li><a href="#s8">常见问题排查</a></li>
+  </ol>
+</nav>
+
+<section class="card" id="s1">
+  <h2>1. 连接总览</h2>
+  <p>本项目的采集工作流里，<strong>录制在机器人端执行</strong>：<code>bin/record_session.sh</code> 跑在 GO2 板载 Jetson 上，通过 <code>curl 127.0.0.1:…</code> 访问本机各 Robonix 服务，再用 <code>ros2 bag record</code> 录制传感器话题。开发机（本仓库所在机器）负责：SSH 运维、拉取/后处理 <code>raw/</code> 数据集、以及运行 <code>scripts/</code> 提取管线。</p>
+  <pre><code>开发机 ──(以太网 / WiFi)──  GO2 板载 Jetson
+  │                          ├── Robonix 服务（memory / scene / mapping）
+  │                          ├── start.sh / stop.sh
+  │                          └── bin/record_session.sh（录制）
+  └── 拉取 raw/ → 后处理 datasets/</code></pre>
+  <table>
+    <tr><th>项</th><th>说明</th></tr>
+    <tr><td>板载用户</td><td><code>dog</code>（Robonix 部署路径 <code>/home/dog/code/test/robonix/</code>）</td></tr>
+    <tr><td>ROS distro</td><td>Humble（<code>/opt/ros/humble/setup.bash</code>）</td></tr>
+    <tr><td>RMW 实现</td><td><code>rmw_zenoh_cpp</code>（录制脚本默认，须与机器人 <code>start.sh</code> 一致）</td></tr>
+    <tr><td>录制方式</td><td>机器人本地 <code>ros2 bag record</code>，非跨机订阅</td></tr>
+  </table>
+  <div class="callout info"><b>两种接入目的：</b>日常录制不需要跨机 ROS 通信（话题在机器人本地录）；只有当你要在开发机上直接订阅/调试话题时才需要打通两端的 ROS2 发现（见 <a href="#s4">§4</a>）。SSH + 文件传输是每天都会用到的路径。</div>
+</section>
+
+<section class="card" id="s2">
+  <h2>2. 网络接入（以太网 / WiFi）</h2>
+  <p>让开发机与机器狗处于<strong>同一二层网络</strong>即可。此前机器人网口显示 <code>NO-CARRIER</code>（网线未插或未上电），属于物理链路未建立，先从这里排查。</p>
+
+  <h3>2.1 以太网直连（推荐，最稳）</h3>
+  <ol>
+    <li>用网线直连开发机与机器狗网口（或都接到同一交换机）。</li>
+    <li>在开发机确认链路起来（<code>state UP</code> 且 <code>LOWER_UP</code>，不再 <code>NO-CARRIER</code>）：</li>
+  </ol>
+  <pre><code>ip link                      # 找网口，确认不再是 NO-CARRIER
+ip addr                      # 看网口是否拿到 IP</code></pre>
+
+  <h3>2.2 WiFi 同网</h3>
+  <p>把机器狗与开发机接入同一路由器 / 热点（或由机器狗开热点、开发机加入）。同一网段即可，不要求公网。</p>
+
+  <h3>2.3 确定机器狗 IP</h3>
+  <p>本仓库未固化机器狗 IP（以真机为准），用下列任一方式确认：</p>
+  <table>
+    <tr><th>方式</th><th>命令</th></tr>
+    <tr><td>路由器 DHCP 表</td><td>登录路由器管理页，查设备名 / MAC</td></tr>
+    <tr><td>机器人端查看</td><td>（已能 SSH 时）<code>ip addr | grep inet</code></td></tr>
+    <tr><td>网段扫描</td><td><code>arp-scan -l</code> 或 <code>nmap -sn 192.168.x.0/24</code></td></tr>
+    <tr><td>直连对端地址</td><td>直连且未分配 IP 时，<code>ip neigh</code> 看对端链路地址</td></tr>
+  </table>
+  <div class="callout warn"><b>注意：</b>Unitree 出厂默认多在 <code>192.168.123.x</code> 网段，但本项目机器狗用户为 <code>dog</code>（Robonix 定制部署），具体 IP 与登录口令以真机实际配置为准，不要照抄出厂默认。</div>
+</section>
+
+<section class="card" id="s3">
+  <h2>3. SSH 登录</h2>
+  <pre><code>ssh dog@&lt;机器狗IP&gt;</code></pre>
+  <p>首次连接会提示确认主机指纹（<code>yes</code>）。若配置了免密登录，后续不再输口令：</p>
+  <pre><code>ssh-copy-id dog@&lt;机器狗IP&gt;   # 把本机公钥推到机器狗，后续免密</code></pre>
+  <h3>3.1 常用文件传输</h3>
+  <pre><code># 拉取机器人 raw 数据到本地
+scp -r dog@&lt;机器狗IP&gt;:/home/dog/code/test/robonix/raw/session_001 ./raw/
+rsync -av dog@&lt;机器狗IP&gt;:/home/dog/code/test/robonix/raw/ ./raw/   # 增量同步，推荐</code></pre>
+  <h3>3.2 登录失败排查</h3>
+  <ul>
+    <li><strong>Connection refused / timeout</strong>：网络不通（回 <a href="#s2">§2</a> 查链路、IP、同网段、防火墙）。</li>
+    <li><strong>Permission denied</strong>：用户或口令不对；确认机器人账户是否为 <code>dog</code>，或改用密钥。</li>
+    <li><strong>Host key verification failed</strong>：IP 复用导致指纹冲突，<code>ssh-keygen -R &lt;IP&gt;</code> 清旧指纹。</li>
+  </ul>
+</section>
+
+<section class="card" id="s4">
+  <h2>4. ROS2 环境配置（本机 + 机器人）</h2>
+  <p>录制在机器人本地做，通常只需机器人端环境正确。只有当开发机要<strong>跨机订阅/调试话题</strong>时，两端才需满足「RMW 一致 + 同 <code>ROS_DOMAIN_ID</code> + 网络可达」。</p>
+
+  <h3>4.1 机器人端</h3>
+  <p>进入部署目录后用 <code>start.sh</code> 启动（它内部已 source ROS 与设好 RMW），一般无需手改。若要手动核验：</p>
+  <pre><code>source /opt/ros/humble/setup.bash
+echo $RMW_IMPLEMENTATION          # 确认与 start.sh 一致（本仓库用 rmw_zenoh_cpp）
+ros2 daemon stop                  # 换过 RMW 后清残留 daemon，避免 CLI 连不上图</code></pre>
+
+  <h3>4.2 开发机端（可选，跨机调试时）</h3>
+  <pre><code>source /opt/ros/humble/setup.bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp   # 必须与机器人 start.sh 完全一致
+export ROS_DOMAIN_ID=0                    # 两端一致，隔离无关机器人
+ros2 daemon stop</code></pre>
+
+  <div class="callout warn"><b>RMW 不一致是最常见坑：</b><code>ros2 bag record</code> 走的是 DDS/zenoh 发现，若录制端 RMW 与 <code>start.sh</code> 不一致，会看不到话题，录出 <strong>0 消息的空包</strong>（<code>session_XXX_0.db3</code> 只有约 24K）。现有方案 §6 也提示 GO2 可能用 <code>rmw_cyclonedds_cpp</code>/<code>rmw_fastrtps_cpp</code>，务必以真机 <code>start.sh</code> 为准统一。</div>
+</section>
+
+<section class="card" id="s5">
+  <h2>5. 连接验证清单</h2>
+  <p>按顺序逐项确认，一项不通先修上一项：</p>
+  <table>
+    <tr><th>步骤</th><th>命令</th><th>通过标准</th></tr>
+    <tr><td>1. 网络通</td><td><code>ping &lt;机器狗IP&gt;</code></td><td>有回包，无丢包</td></tr>
+    <tr><td>2. SSH 通</td><td><code>ssh dog@&lt;机器狗IP&gt;</code></td><td>能进 shell</td></tr>
+    <tr><td>3. Robonix 服务</td><td>机器人端 <code>curl -s http://127.0.0.1:8091</code></td><td>mapping 页有响应</td></tr>
+    <tr><td>4. ROS 图</td><td>机器人端 <code>ros2 topic list</code></td><td>能看到 <code>/camera</code>、<code>/odom</code> 等话题</td></tr>
+    <tr><td>5. 话题数据</td><td><code>ros2 topic echo /odom --once</code></td><td>有数据输出（非空）</td></tr>
+  </table>
+  <div class="callout info"><b>空包自检：</b>录制前先 <code>ros2 topic hz /camera/color/image_raw</code> 或 <code>ros2 topic echo &lt;topic&gt; --once</code> 确认话题有消息，再开始 <code>record_session.sh</code>，避免录完才发现是空包。</div>
+</section>
+
+<section class="card" id="s6">
+  <h2>6. Robonix 服务端口对照</h2>
+  <p>以下端口均为<strong>机器人本机回环</strong>（<code>127.0.0.1</code>），录制脚本与 Ground Truth 快照脚本依赖它们：</p>
+  <table>
+    <tr><th>服务</th><th>地址 / 端口</th><th>用途</th></tr>
+    <tr><td>memory service（重置）</td><td><code>http://127.0.0.1:37798/reset</code></td><td><code>record_session.sh</code> 录制前清零记忆</td></tr>
+    <tr><td>scene 服务</td><td><code>http://127.0.0.1:50107/api/state</code></td><td><code>snapshot_ground_truth.py</code> 抓物体 / 场景 GT</td></tr>
+    <tr><td>mapping 服务（网页）</td><td><code>http://127.0.0.1:8091</code></td><td>建图页（Save 地图）与 GT 快照的 map 绑定</td></tr>
+  </table>
+  <p>跨机访问时（开发机浏览器/脚本直连机器人服务）需把 <code>127.0.0.1</code> 换成机器狗 IP，并确认端口未被机器人防火墙拦。</p>
+</section>
+
+<section class="card" id="s7">
+  <h2>7. 启动 / 停止</h2>
+  <pre><code># 机器人端（cd 到 robonix 部署目录）
+./start.sh        # 启动定位 + memory / scene / mapping 服务
+./stop.sh         # 停止
+
+# 开始一次巡检录制（机器人端，本仓库目录）
+./bin/record_session.sh 003 "夜间巡检"</code></pre>
+  <p>启动顺序建议：先 <code>./start.sh</code> 等服务就绪（可用 §5 第 3、4 步确认），再跑 <code>record_session.sh</code> 录制。</p>
+</section>
+
+<section class="card" id="s8">
+  <h2>8. 常见问题排查</h2>
+  <table>
+    <tr><th>现象</th><th>原因 / 处理</th></tr>
+    <tr><td>网口 <code>NO-CARRIER</code></td><td>网线未插 / 对端未上电；换线、上电、查 <code>ip link</code> 是否 <code>LOWER_UP</code></td></tr>
+    <tr><td><code>ros2 bag record</code> 录出空包（~24K）</td><td>RMW 与 <code>start.sh</code> 不一致；统一 <code>RMW_IMPLEMENTATION</code> 后 <code>ros2 daemon stop</code> 重录</td></tr>
+    <tr><td><code>ros2</code> CLI 看不到话题</td><td>残留 daemon 用了旧 RMW；<code>ros2 daemon stop</code> 后重试，或两端 <code>ROS_DOMAIN_ID</code> 不一致</td></tr>
+    <tr><td><code>curl 37798</code> 无响应</td><td>memory service 未启动；先 <code>./start.sh</code>，或跳过清零（脚本已容错）</td></tr>
+    <tr><td>多传感器时间戳错位</td><td>机器人时钟漂移；NTP/chrony 同步后再录，保证帧对齐</td></tr>
+    <tr><td>话题名对不上</td><td>GO2 话题与仓库 Lite3 映射不同；用 <code>ros2 topic list</code> 实查，按录制方案 §3 替换</td></tr>
+  </table>
+  <div class="callout info"><b>关联文档：</b>话题映射、建图与录制细节见《GO2 巡检场景录制方案》；后处理管线见 <code>docs/方案/2-采集方案.md</code> 与 <code>docs/方案/4-数据上传与归档.md</code>。</div>
+</section>
+
+<footer>连接 GO2 机械狗 · 服务于 ScribeMem-Bench 采集工作流 · 生成时间 2026-12-13</footer>
+</div>
+</body>
+</html>
